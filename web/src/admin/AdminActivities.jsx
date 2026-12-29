@@ -171,6 +171,28 @@ export default function AdminActivities({
     }
   }
 
+  async function deleteAttendance(row) {
+    if (!window.confirm(`Hủy lượt điểm danh của chi đoàn ${row.ten}? Ảnh và khóa thiết bị/IP liên quan sẽ được gỡ để chi đoàn có thể điểm danh lại.`)) {
+      return;
+    }
+
+    setMakeupBusyId(row.chiDoanId);
+    setErr('');
+    try {
+      await api(
+        `/api/admin/hoat-dong/${monitorId}/chi-doan/${row.chiDoanId}/diem-danh`,
+        { method: 'DELETE' },
+      );
+      onToast(`Đã hủy lượt điểm danh của chi đoàn ${row.ten}`);
+      await loadMonitor(monitorId);
+      onChanged?.();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setMakeupBusyId(null);
+    }
+  }
+
   useEffect(() => {
     loadList();
   }, [loadList]);
@@ -497,6 +519,46 @@ export default function AdminActivities({
               </div>
             </div>
 
+            {monitor?.alerts?.length > 0 && (
+              <div className="adm-panel" style={{ borderColor: '#FCA5A5', background: '#FEF2F2' }}>
+                <div className="adm-panel-head" style={{ marginBottom: 8 }}>
+                  <h3 className="adm-panel-title" style={{ color: '#991B1B' }}>
+                    <IconAlert size={18} />
+                    Cảnh báo điểm danh hộ ({monitor.alerts.length})
+                  </h3>
+                </div>
+                <div className="stack-sm">
+                  {monitor.alerts.map(alert => (
+                    <div
+                      key={alert.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 10,
+                        flexWrap: 'wrap',
+                        padding: '8px 12px',
+                        borderRadius: 10,
+                        background: '#fff',
+                        border: '1px solid #FECACA',
+                      }}
+                    >
+                      <strong style={{ color: '#991B1B', fontSize: 13.5 }}>{alert.message}</strong>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                        <span className="badge badge-danger">
+                          {alert.loai === 'trung_thiet_bi' ? 'Trùng thiết bị' : 'Trùng mạng IP'}
+                        </span>
+                        {alert.soLan > 1 && (
+                          <span className="badge badge-warning">Thử {alert.soLan} lần</span>
+                        )}
+                        <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{alert.updatedAt}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="adm-toolbar">
               <div className="chips-row">
                 {[
@@ -612,6 +674,17 @@ export default function AdminActivities({
                                 title="Ghi nhận chi đoàn có mặt khi không có điện thoại"
                               >
                                 {makeupBusyId === r.chiDoanId ? 'Đang xử lý…' : 'Ghi nhận có mặt'}
+                              </button>
+                            ) : null}
+                            {r.diemDanhId ? (
+                              <button
+                                type="button"
+                                className="adm-act-btn danger"
+                                onClick={() => deleteAttendance(r)}
+                                disabled={makeupBusyId === r.chiDoanId}
+                                title="Hủy lượt điểm danh và gỡ khóa thiết bị/IP"
+                              >
+                                <IconTrash size={13} /> Hủy lượt
                               </button>
                             ) : null}
                           </div>

@@ -402,8 +402,8 @@ export default function CheckIn({ api, cd, hd, serverNowOffset = 0, onBack, onLo
             }}
           />
           <span className="consent-text">
-            <strong>Đồng ý cung cấp ảnh, vị trí và kiểm tra IP điểm danh</strong>
-            Hệ thống chỉ ghi nhận ảnh và tọa độ tại thời điểm điểm danh; IP được băm để phát hiện trùng trong cùng hoạt động, không lưu IP gốc.
+            <strong>Đồng ý cung cấp ảnh, vị trí và kiểm tra chống điểm danh hộ</strong>
+            Hệ thống chỉ ghi nhận ảnh và tọa độ tại thời điểm điểm danh; mã thiết bị ngẫu nhiên và mã băm IP chỉ dùng để phát hiện điểm danh hộ trong cùng hoạt động, không lưu IP gốc.
           </span>
         </label>
 

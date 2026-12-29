@@ -4,7 +4,8 @@ Back up the MySQL database before applying these migrations, in order:
 `20261228_ip_checkin_optional_headcount.sql`, then
 `20261229_add_dac_thu_activity_type.sql`, then
 `20261229_admin_attendance_and_makeup_queue.sql`, then
-`20261229_add_data_blocks.sql`. Apply them to the database used
+`20261229_add_data_blocks.sql`, then
+`20261229_device_lock_and_cheat_alerts.sql`. Apply them to the database used
 by the app before deploying this code. The app does not run migrations
 automatically. `20261228_makeup_approval_undo.sql` is retained for databases
 that already used the previous per-activity make-up flow; this version does not

@@ -869,6 +869,8 @@ export default function createAdminRouter({
         [id],
       );
       await conn.execute('DELETE FROM admin_diem_danh_thay WHERE hoat_dong_id=?', [id]);
+      await conn.execute('DELETE FROM diem_danh_canh_bao WHERE hoat_dong_id=?', [id]);
+      await conn.execute('DELETE FROM diem_danh_thiet_bi_lock WHERE hoat_dong_id=?', [id]);
       await conn.execute('DELETE FROM diem_danh_ip_lock WHERE hoat_dong_id=?', [id]);
       await conn.execute('DELETE FROM diem_danh WHERE hoat_dong_id=?', [id]);
       await conn.execute('DELETE FROM hoat_dong_chi_doan WHERE hoat_dong_id=?', [id]);
@@ -943,7 +945,88 @@ export default function createAdminRouter({
         : r.trangThai || (act.pha === 'sap_mo' ? 'sap_mo' : act.pha === 'da_dong' ? 'vang' : 'chua_gui'),
     }));
 
-    res.json({ activity: act, chiDoans });
+    const [alertRows] = await db.execute(
+      `SELECT cb.id, cb.loai, cb.so_lan AS soLan,
+              ${fmt('cb.updated_at')} AS updatedAt,
+              cb.chi_doan_nguon_id AS nguonId, s.ten AS nguonTen,
+              cb.chi_doan_dich_id AS dichId, t.ten AS dichTen
+       FROM diem_danh_canh_bao cb
+       JOIN chi_doan s ON s.id = cb.chi_doan_nguon_id AND s.khoi=?
+       JOIN chi_doan t ON t.id = cb.chi_doan_dich_id AND t.khoi=?
+       WHERE cb.hoat_dong_id=?
+       ORDER BY cb.updated_at DESC, cb.id DESC`,
+      [req.khoi, req.khoi, id],
+    );
+
+    const alerts = alertRows.map(a => ({
+      ...a,
+      soLan: Number(a.soLan || 1),
+      message: `Chi đoàn ${a.nguonTen} điểm danh dùm Chi đoàn ${a.dichTen}`,
+    }));
+
+    res.json({ activity: act, chiDoans, alerts });
+  });
+
+  router.delete('/hoat-dong/:id/chi-doan/:chiDoanId/diem-danh', async (req, res) => {
+    const activityId = Number(req.params.id);
+    const branchId = Number(req.params.chiDoanId);
+    if (!Number.isInteger(activityId) || activityId <= 0 || !Number.isInteger(branchId) || branchId <= 0) {
+      return loi(res, 400, 'Mã hoạt động hoặc chi đoàn không hợp lệ');
+    }
+
+    const conn = await db.getConnection();
+    let photoToDelete = null;
+    try {
+      await conn.beginTransaction();
+      const [[activity]] = await conn.execute(
+        'SELECT id FROM hoat_dong WHERE id=? AND khoi=? FOR UPDATE',
+        [activityId, req.khoi],
+      );
+      if (!activity) {
+        await conn.rollback();
+        return loi(res, 404, 'Không tìm thấy hoạt động');
+      }
+      const [[existing]] = await conn.execute(
+        'SELECT id, anh FROM diem_danh WHERE hoat_dong_id=? AND chi_doan_id=? FOR UPDATE',
+        [activityId, branchId],
+      );
+      if (!existing) {
+        await conn.rollback();
+        return loi(res, 404, 'Không tìm thấy lượt điểm danh để hủy');
+      }
+      photoToDelete = existing.anh || null;
+      await conn.execute('DELETE FROM diem_danh WHERE id=?', [existing.id]);
+      await conn.execute(
+        'DELETE FROM diem_danh_thiet_bi_lock WHERE hoat_dong_id=? AND chi_doan_id=?',
+        [activityId, branchId],
+      );
+      await conn.execute(
+        'DELETE FROM diem_danh_ip_lock WHERE hoat_dong_id=? AND chi_doan_id=?',
+        [activityId, branchId],
+      );
+      await conn.execute(
+        'DELETE FROM diem_danh_canh_bao WHERE hoat_dong_id=? AND chi_doan_nguon_id=?',
+        [activityId, branchId],
+      );
+      await conn.execute(
+        `UPDATE dang_ky_bu_chi_doan
+         SET trang_thai='da_xep_lich', completed_at=NULL, updated_at=${VN_NOW}
+         WHERE chi_doan_id=? AND hoat_dong_id=? AND trang_thai='hoan_tat'
+           AND NOT EXISTS (
+             SELECT 1 FROM admin_diem_danh_thay adt
+             WHERE adt.hoat_dong_id=? AND adt.chi_doan_id=?
+           )`,
+        [branchId, activityId, activityId, branchId],
+      );
+      await conn.commit();
+    } catch (e) {
+      await conn.rollback();
+      throw e;
+    } finally {
+      conn.release();
+    }
+    if (photoToDelete) await safeUnlink(photoToDelete);
+    res.json({ ok: true });
   });
 
   router.post('/hoat-dong/:id/chi-doan/:chiDoanId/ghi-nhan-co-mat', async (req, res) => {

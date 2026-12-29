@@ -26,6 +26,17 @@ import {
   sendStoredPhoto,
 } from './storage.js';
 import { createDbRateLimiter } from './rateLimit.js';
+import {
+  extractDeviceTokens,
+  findDeviceLockConflict,
+  findIpLockConflict,
+  formatProxyAttendanceMessage,
+  generateDeviceToken,
+  hashActivityIp,
+  hashDeviceToken,
+  recordCheatAlert,
+  setDeviceCookie,
+} from './antiCheat.js';
 
 const getJwtSecret = () => {
   if (!process.env.JWT_SECRET) throw new Error('Thiếu JWT_SECRET trong biến môi trường');
@@ -259,12 +270,82 @@ app.get('/api/diem-danh/cong-khai/:id', async (req, res) => {
      ORDER BY c.ten ASC`,
     [id],
   );
+  const secret = getJwtSecret();
+  const deviceTokens = extractDeviceTokens(req);
+  const primaryDeviceToken = deviceTokens[0] || generateDeviceToken();
+  setDeviceCookie(res, req, primaryDeviceToken);
+  const deviceHashes = deviceTokens.map(token => hashDeviceToken(secret, id, token));
+  let lockedBranch = await findDeviceLockConflict(db, id, deviceHashes);
+  if (!lockedBranch) {
+    const clientIp = req.ip || req.socket?.remoteAddress;
+    if (clientIp) {
+      lockedBranch = await findIpLockConflict(db, id, hashActivityIp(secret, id, clientIp));
+    }
+  }
   res.json({
     ...activity,
     gioMoMs: Number(activity.gioMoMs),
     gioDongMs: Number(activity.gioDongMs),
     serverNow: Number(activity.serverNow),
+    deviceToken: primaryDeviceToken,
+    lockedBranch,
     branches,
+  });
+});
+
+app.post('/api/diem-danh/cong-khai/:id/canh-bao', async (req, res) => {
+  const activityId = Number(req.params.id);
+  const targetBranchId = Number(req.body?.chiDoanId);
+  const ticket = String(req.body?.ticket ?? '');
+  if (!Number.isInteger(activityId) || activityId <= 0 || !verifyAttendanceTicket(ticket, activityId)) {
+    return loi(res, 403, 'Mã QR không hợp lệ hoặc đã hết hạn');
+  }
+  if (!Number.isInteger(targetBranchId) || targetBranchId <= 0) {
+    return loi(res, 400, 'Mã chi đoàn không hợp lệ');
+  }
+  const [[target]] = await db.execute(
+    `SELECT c.id, c.ten
+     FROM hoat_dong_chi_doan x
+     JOIN hoat_dong h ON h.id=x.hoat_dong_id
+     JOIN chi_doan c ON c.id=x.chi_doan_id AND c.khoi=h.khoi
+     WHERE x.hoat_dong_id=? AND c.id=?`,
+    [activityId, targetBranchId],
+  );
+  if (!target) return loi(res, 404, 'Chi đoàn không thuộc hoạt động này');
+
+  const secret = getJwtSecret();
+  const deviceTokens = extractDeviceTokens(req);
+  const deviceHashes = deviceTokens.map(token => hashDeviceToken(secret, activityId, token));
+  let conflict = await findDeviceLockConflict(db, activityId, deviceHashes, targetBranchId);
+  if (!conflict) {
+    const clientIp = req.ip || req.socket?.remoteAddress;
+    if (clientIp) {
+      conflict = await findIpLockConflict(
+        db,
+        activityId,
+        hashActivityIp(secret, activityId, clientIp),
+        targetBranchId,
+      );
+    }
+  }
+  if (!conflict) return res.json({ blocked: false });
+
+  await recordCheatAlert(db, {
+    activityId,
+    sourceBranchId: conflict.chiDoanId,
+    targetBranchId,
+    reason: conflict.reason,
+  });
+  return res.json({
+    blocked: true,
+    reason: conflict.reason,
+    sourceBranch: { id: conflict.chiDoanId, ten: conflict.ten },
+    targetBranch: { id: target.id, ten: target.ten },
+    loi: formatProxyAttendanceMessage({
+      sourceBranchName: conflict.ten,
+      targetBranchName: target.ten,
+      reason: conflict.reason,
+    }),
   });
 });
 
@@ -586,21 +667,25 @@ app.post('/api/diem-danh/cong-khai', upload.single('anh'), async (req, res) => {
   const clientIp = req.ip || req.socket?.remoteAddress;
   if (!clientIp) return loi(res, 400, 'Không xác định được địa chỉ mạng để kiểm tra trùng lặp');
 
-  const ipHash = crypto
-    .createHmac('sha256', getJwtSecret())
-    .update(`${activityId}:ip:${clientIp}`)
-    .digest('hex');
+  const secret = getJwtSecret();
+  const incomingDeviceTokens = extractDeviceTokens(req);
+  const primaryDeviceToken = incomingDeviceTokens[0] || generateDeviceToken();
+  const deviceTokens = incomingDeviceTokens.length > 0 ? incomingDeviceTokens : [primaryDeviceToken];
+  const deviceHashes = deviceTokens.map(token => hashDeviceToken(secret, activityId, token));
+  const ipHash = hashActivityIp(secret, activityId, clientIp);
   const conn = await db.getConnection();
   let storedRef = null;
   let oldFileToDelete = null;
   let attendanceId = null;
   let result = null;
+  let pendingAlert = null;
+  let conflictMessage = null;
 
   try {
     await conn.beginTransaction();
 
     const [[activity]] = await conn.execute(
-      `SELECT h.*, c.id AS cd, c.si_so, t.id AS taiKhoanId
+      `SELECT h.*, c.id AS cd, c.ten AS chiDoanTen, c.si_so, t.id AS taiKhoanId
        FROM hoat_dong h
        JOIN hoat_dong_chi_doan x ON x.hoat_dong_id=h.id
        JOIN chi_doan c ON c.id=x.chi_doan_id AND c.khoi=h.khoi
@@ -664,98 +749,147 @@ app.post('/api/diem-danh/cong-khai', upload.single('anh'), async (req, res) => {
       return loi(res, 403, 'Bạn đang ở ngoài bán kính điểm danh của hoạt động');
     }
 
-    const [ipLock] = await conn.execute(
-      `INSERT IGNORE INTO diem_danh_ip_lock (hoat_dong_id, ip_hash, chi_doan_id, created_at)
-       VALUES (?,?,?,UTC_TIMESTAMP())`,
-      [activityId, ipHash, branchId],
-    );
-    if (ipLock.affectedRows === 0) {
-      const [[priorIp]] = await conn.execute(
-        `SELECT chi_doan_id AS chiDoanId
-         FROM diem_danh_ip_lock
-         WHERE hoat_dong_id=? AND ip_hash=?
-         FOR UPDATE`,
-        [activityId, ipHash],
-      );
-      if (priorIp && Number(priorIp.chiDoanId) !== branchId) {
-        await conn.rollback();
-        return loi(
-          res,
-          409,
-          'Địa chỉ mạng này đã được dùng cho chi đoàn khác trong hoạt động. Nếu đang dùng Wi-Fi chung, vui lòng liên hệ Ban Chấp hành.',
+    const deviceConflict = await findDeviceLockConflict(conn, activityId, deviceHashes, branchId);
+    if (deviceConflict) {
+      pendingAlert = {
+        activityId,
+        sourceBranchId: deviceConflict.chiDoanId,
+        targetBranchId: branchId,
+        reason: 'trung_thiet_bi',
+      };
+      conflictMessage = formatProxyAttendanceMessage({
+        sourceBranchName: deviceConflict.ten,
+        targetBranchName: activity.chiDoanTen,
+        reason: 'trung_thiet_bi',
+      });
+      await conn.rollback();
+    }
+
+    if (!conflictMessage) {
+      for (const devHash of deviceHashes) {
+        const [devLock] = await conn.execute(
+          `INSERT IGNORE INTO diem_danh_thiet_bi_lock (hoat_dong_id, device_hash, chi_doan_id, created_at)
+           VALUES (?,?,?,${VN_NOW})`,
+          [activityId, devHash, branchId],
         );
+        if (devLock.affectedRows === 0) {
+          const raceConflict = await findDeviceLockConflict(conn, activityId, [devHash], branchId);
+          if (raceConflict) {
+            pendingAlert = {
+              activityId,
+              sourceBranchId: raceConflict.chiDoanId,
+              targetBranchId: branchId,
+              reason: 'trung_thiet_bi',
+            };
+            conflictMessage = formatProxyAttendanceMessage({
+              sourceBranchName: raceConflict.ten,
+              targetBranchName: activity.chiDoanTen,
+              reason: 'trung_thiet_bi',
+            });
+            await conn.rollback();
+            break;
+          }
+        }
       }
     }
 
-    const fileName = `${activityId}-${branchId}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.jpg`;
-    storedRef = await savePhotoBuffer(fileName, image);
-
-    if (existing) {
-      const [updated] = await conn.execute(
-        `UPDATE diem_danh
-         SET tai_khoan_id=?, thoi_gian=${VN_NOW}, anh=?, lat=?, lng=?,
-             do_chinh_xac=?, khoang_cach=?, so_co_mat=?, trang_thai=?
-         WHERE id=? AND trang_thai='tu_choi'`,
-        [
-          attendanceAccountId,
-          storedRef,
-          lat,
-          lng,
-          Number.isFinite(accuracy) ? accuracy : null,
-          distance,
-          headcount,
-          'hop_le',
-          existing.id,
-        ],
+    if (!conflictMessage) {
+      const [ipLock] = await conn.execute(
+        `INSERT IGNORE INTO diem_danh_ip_lock (hoat_dong_id, ip_hash, chi_doan_id, created_at)
+         VALUES (?,?,?,UTC_TIMESTAMP())`,
+        [activityId, ipHash, branchId],
       );
-      if (updated.affectedRows === 0) {
-        await conn.rollback();
-        await deletePhoto(storedRef);
-        storedRef = null;
-        return loi(res, 409, 'Lượt điểm danh vừa được cập nhật; vui lòng tải lại trang');
+      if (ipLock.affectedRows === 0) {
+        const ipConflict = await findIpLockConflict(conn, activityId, ipHash, branchId);
+        if (ipConflict) {
+          pendingAlert = {
+            activityId,
+            sourceBranchId: ipConflict.chiDoanId,
+            targetBranchId: branchId,
+            reason: 'trung_ip',
+          };
+          conflictMessage = formatProxyAttendanceMessage({
+            sourceBranchName: ipConflict.ten,
+            targetBranchName: activity.chiDoanTen,
+            reason: 'trung_ip',
+          });
+          await conn.rollback();
+        }
       }
-      attendanceId = existing.id;
-      oldFileToDelete = existing.anh;
-    } else {
-      const [inserted] = await conn.execute(
-        `INSERT INTO diem_danh
-           (hoat_dong_id, chi_doan_id, tai_khoan_id, thoi_gian, anh, lat, lng,
-            do_chinh_xac, khoang_cach, so_co_mat, trang_thai)
-         VALUES (?,?,?,${VN_NOW},?,?,?,?,?,?,?)`,
-        [
-          activityId,
-          branchId,
-          attendanceAccountId,
-          storedRef,
-          lat,
-          lng,
-          Number.isFinite(accuracy) ? accuracy : null,
-          distance,
-          headcount,
-          'hop_le',
-        ],
-      );
-      attendanceId = inserted.insertId;
     }
 
-    const [[saved]] = await conn.execute(
-      `SELECT id, ${fmt('thoi_gian')} AS gio, trang_thai AS trangThai,
-              khoang_cach AS khoangCach, so_co_mat AS soCoMat
-       FROM diem_danh WHERE id=?`,
-      [attendanceId],
-    );
-    result = {
-      ...saved,
-      banKinh: activity.ban_kinh,
-      tenHoatDong: activity.ten,
-    };
-    await conn.execute(
-      `UPDATE dang_ky_bu_chi_doan
-       SET trang_thai='hoan_tat', completed_at=${VN_NOW}, updated_at=${VN_NOW}
-       WHERE chi_doan_id=? AND hoat_dong_id=? AND trang_thai='da_xep_lich'`,
-      [branchId, activityId],
-    );
-    await conn.commit();
+    if (!conflictMessage) {
+      const fileName = `${activityId}-${branchId}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.jpg`;
+      storedRef = await savePhotoBuffer(fileName, image);
+
+      if (existing) {
+        const [updated] = await conn.execute(
+          `UPDATE diem_danh
+           SET tai_khoan_id=?, thoi_gian=${VN_NOW}, anh=?, lat=?, lng=?,
+               do_chinh_xac=?, khoang_cach=?, so_co_mat=?, trang_thai=?
+           WHERE id=? AND trang_thai='tu_choi'`,
+          [
+            attendanceAccountId,
+            storedRef,
+            lat,
+            lng,
+            Number.isFinite(accuracy) ? accuracy : null,
+            distance,
+            headcount,
+            'hop_le',
+            existing.id,
+          ],
+        );
+        if (updated.affectedRows === 0) {
+          await conn.rollback();
+          await deletePhoto(storedRef);
+          storedRef = null;
+          return loi(res, 409, 'Lượt điểm danh vừa được cập nhật; vui lòng tải lại trang');
+        }
+        attendanceId = existing.id;
+        oldFileToDelete = existing.anh;
+      } else {
+        const [inserted] = await conn.execute(
+          `INSERT INTO diem_danh
+             (hoat_dong_id, chi_doan_id, tai_khoan_id, thoi_gian, anh, lat, lng,
+              do_chinh_xac, khoang_cach, so_co_mat, trang_thai)
+           VALUES (?,?,?,${VN_NOW},?,?,?,?,?,?,?)`,
+          [
+            activityId,
+            branchId,
+            attendanceAccountId,
+            storedRef,
+            lat,
+            lng,
+            Number.isFinite(accuracy) ? accuracy : null,
+            distance,
+            headcount,
+            'hop_le',
+          ],
+        );
+        attendanceId = inserted.insertId;
+      }
+
+      const [[saved]] = await conn.execute(
+        `SELECT id, ${fmt('thoi_gian')} AS gio, trang_thai AS trangThai,
+                khoang_cach AS khoangCach, so_co_mat AS soCoMat
+         FROM diem_danh WHERE id=?`,
+        [attendanceId],
+      );
+      result = {
+        ...saved,
+        banKinh: activity.ban_kinh,
+        tenHoatDong: activity.ten,
+        deviceToken: primaryDeviceToken,
+      };
+      await conn.execute(
+        `UPDATE dang_ky_bu_chi_doan
+         SET trang_thai='hoan_tat', completed_at=${VN_NOW}, updated_at=${VN_NOW}
+         WHERE chi_doan_id=? AND hoat_dong_id=? AND trang_thai='da_xep_lich'`,
+        [branchId, activityId],
+      );
+      await conn.commit();
+    }
   } catch (error) {
     await conn.rollback();
     if (storedRef) await deletePhoto(storedRef);
@@ -767,6 +901,16 @@ app.post('/api/diem-danh/cong-khai', upload.single('anh'), async (req, res) => {
     conn.release();
   }
 
+  if (pendingAlert) {
+    await recordCheatAlert(db, pendingAlert).catch(err => console.error('recordCheatAlert error:', err));
+    return res.status(409).json({
+      loi: conflictMessage,
+      loaiChan: pendingAlert.reason,
+      ...(incomingDeviceTokens.length > 0 ? { deviceToken: primaryDeviceToken } : {}),
+    });
+  }
+
+  setDeviceCookie(res, req, primaryDeviceToken);
   if (oldFileToDelete) await deletePhoto(oldFileToDelete);
   res.status(201).json(result);
 });
