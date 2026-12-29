@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { formatDistance, LOAI_META, TRANG_THAI_META } from '../utils.js';
 import { IconAlert, IconExternal, IconImage, IconRefresh, IconX } from './Icons.jsx';
 
-export default function HistoryDetailSheet({ item, siSo, token, onClose, onResubmit, onRequestMakeup }) {
+export default function HistoryDetailSheet({ item, siSo, token, onClose, onResubmit }) {
   const [imgUrl, setImgUrl] = useState(null);
   const [imgErr, setImgErr] = useState('');
   const [imgLoading, setImgLoading] = useState(false);
@@ -165,15 +165,6 @@ export default function HistoryDetailSheet({ item, siSo, token, onClose, onResub
         </div>
 
         <div className="stack-sm" style={{ marginTop: 14 }}>
-          {item.coTheDangKyBu && onRequestMakeup && (
-            <button type="button" className="btn btn-secondary" onClick={() => onRequestMakeup(item)}>
-              {item.dkBuTrangThai === 'cho_duyet'
-                ? 'Xem / đổi đơn đăng kí đi bù'
-                : item.dkBuTrangThai === 'da_duyet'
-                ? 'Xem hoạt động đi bù đã duyệt'
-                : 'Đăng kí đi bù vào hoạt động khác'}
-            </button>
-          )}
           {canResubmit && (
             <button type="button" className="btn btn-primary" onClick={() => onResubmit(item)}>
               <IconRefresh size={18} /> Chụp và gửi lại điểm danh

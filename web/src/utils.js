@@ -1,14 +1,21 @@
 export const LOAI_META = {
   chung: { label: 'Chung', full: 'Hoạt động chung', cls: 'chip-blue' },
   rieng: { label: 'Riêng', full: 'Hoạt động riêng', cls: 'chip-purple' },
+  dac_thu: { label: 'Đặc thù', full: 'Hoạt động đặc thù', cls: 'chip-amber' },
   khac: { label: 'Khác', full: 'Hoạt động khác', cls: 'chip-slate' },
 };
+
+export const DATA_BLOCKS = [
+  { value: 'dan_cu', label: 'Khối Dân cư' },
+  { value: 'truong_hoc', label: 'Khối Trường học' },
+];
 
 export const TRANG_THAI_META = {
   chua_gui: { label: 'Chưa điểm danh', short: 'Chưa gửi', cls: 'badge-primary' },
   hop_le: { label: 'Hợp lệ', short: 'Hợp lệ', cls: 'badge-success' },
   cho_duyet: { label: 'Chờ duyệt', short: 'Chờ duyệt', cls: 'badge-warning' },
   tu_choi: { label: 'Bị từ chối', short: 'Gửi lại', cls: 'badge-danger' },
+  admin_ghi_nhan: { label: 'Admin ghi nhận có mặt', short: 'Admin ghi nhận', cls: 'badge-success' },
   sap_mo: { label: 'Sắp mở', short: 'Sắp mở', cls: 'badge-muted' },
   vang: { label: 'Vắng', short: 'Vắng', cls: 'badge-danger-soft' },
 };

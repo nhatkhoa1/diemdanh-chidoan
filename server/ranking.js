@@ -3,46 +3,72 @@ import { phaExpr } from './time.js';
 export const POINTS_BY_TYPE = {
   chung: { coMat: 4, vang: -4 },
   rieng: { coMat: 2, vang: -2 },
+  dac_thu: { coMat: 0, vang: 0 },
   khac: { coMat: 0, vang: 0 },
 };
 
 export function normalizeBoardType(raw) {
-  return raw === 'rieng' ? 'rieng' : 'chung';
+  return ['chung', 'rieng', 'dac_thu'].includes(raw) ? raw : 'chung';
 }
 
-export async function computeLeaderboard(db, loaiRaw, fmt, ms, myChiDoanId = null) {
+export async function computeLeaderboard(db, loaiRaw, fmt, ms, myChiDoanId = null, period = null, khoi = null) {
   const loai = normalizeBoardType(loaiRaw);
-  const { coMat: coMatPts, vang: vangPts } = POINTS_BY_TYPE[loai];
+  const defaultPoints = POINTS_BY_TYPE[loai];
 
   const [branches] = await db.execute(
-    'SELECT id, ten, bi_thu AS biThu, si_so AS siSo FROM chi_doan ORDER BY ten ASC, id ASC',
+    `SELECT id, ten, bi_thu AS biThu, si_so AS siSo FROM chi_doan
+     ${khoi ? 'WHERE khoi=?' : ''}
+     ORDER BY ten ASC, id ASC`,
+    khoi ? [khoi] : [],
   );
 
   const [allActs] = await db.execute(
     `SELECT id, ten, loai, dia_chi AS diaChi,
+            diem_co_mat AS diemCoMat, diem_vang AS diemVang,
             ${fmt('gio_mo')} AS gioMo, ${fmt('gio_dong')} AS gioDong,
             ${ms('gio_mo')} AS gioMoMs, ${ms('gio_dong')} AS gioDongMs,
             ${phaExpr('gio_mo', 'gio_dong')} AS pha
      FROM hoat_dong
+     ${khoi ? 'WHERE khoi=?' : ''}
      ORDER BY gio_mo ASC, id ASC`,
+    khoi ? [khoi] : [],
   );
 
-  const activities = allActs.filter(a => a.loai === loai);
+  const activities = allActs.filter(a => {
+    if (a.loai !== loai) return false;
+    const activityMs = Number(a.gioMoMs);
+    return (period?.fromMs == null || activityMs >= period.fromMs)
+      && (period?.toExclusiveMs == null || activityMs < period.toExclusiveMs);
+  });
   const actAllMap = new Map(allActs.map(a => [a.id, a]));
 
   const [assigns] = await db.execute(
-    'SELECT hoat_dong_id AS hoatDongId, chi_doan_id AS chiDoanId, diem_dieu_chinh AS diemDieuChinh FROM hoat_dong_chi_doan',
+    `SELECT x.hoat_dong_id AS hoatDongId, x.chi_doan_id AS chiDoanId,
+            x.diem_dieu_chinh AS diemDieuChinh
+     FROM hoat_dong_chi_doan x
+     ${khoi ? 'JOIN hoat_dong h ON h.id=x.hoat_dong_id WHERE h.khoi=?' : ''}`,
+    khoi ? [khoi] : [],
   );
   const [records] = await db.execute(
-    `SELECT id, hoat_dong_id AS hoatDongId, chi_doan_id AS chiDoanId,
-            trang_thai AS trangThai, so_co_mat AS soCoMat
-     FROM diem_danh`,
+    `SELECT d.id, d.hoat_dong_id AS hoatDongId, d.chi_doan_id AS chiDoanId,
+            d.trang_thai AS trangThai, d.so_co_mat AS soCoMat
+     FROM diem_danh d
+     ${khoi ? 'JOIN hoat_dong h ON h.id=d.hoat_dong_id WHERE h.khoi=?' : ''}`,
+    khoi ? [khoi] : [],
   );
   const [makeups] = await db.execute(
-    `SELECT id, hoat_dong_goc_id AS gocId, hoat_dong_bu_id AS buId,
-            chi_doan_id AS chiDoanId, ghi_chu AS ghiChu,
-            trang_thai AS trangThai, ly_do_tu_choi AS lyDoTuChoi
-     FROM dang_ky_bu`,
+    `SELECT m.id, m.hoat_dong_goc_id AS gocId, m.hoat_dong_bu_id AS buId,
+            m.chi_doan_id AS chiDoanId, m.ghi_chu AS ghiChu,
+            m.trang_thai AS trangThai, m.ly_do_tu_choi AS lyDoTuChoi
+     FROM dang_ky_bu m
+     ${khoi ? 'JOIN hoat_dong h ON h.id=m.hoat_dong_goc_id WHERE h.khoi=?' : ''}`,
+    khoi ? [khoi] : [],
+  );
+  const [adminAttendances] = await db.execute(
+    `SELECT a.hoat_dong_id AS hoatDongId, a.chi_doan_id AS chiDoanId
+     FROM admin_diem_danh_thay a
+     ${khoi ? 'JOIN hoat_dong h ON h.id=a.hoat_dong_id WHERE h.khoi=?' : ''}`,
+    khoi ? [khoi] : [],
   );
 
   const assignMap = new Map();
@@ -53,6 +79,7 @@ export async function computeLeaderboard(db, loaiRaw, fmt, ms, myChiDoanId = nul
 
   const makeupByGoc = new Map();
   const approvedBuSlotMap = new Map();
+  const adminAttendanceSet = new Set(adminAttendances.map(m => `${m.hoatDongId}:${m.chiDoanId}`));
   for (const m of makeups) {
     makeupByGoc.set(`${m.gocId}:${m.chiDoanId}`, m);
     if (m.trangThai === 'da_duyet') {
@@ -70,6 +97,12 @@ export async function computeLeaderboard(db, loaiRaw, fmt, ms, myChiDoanId = nul
     let streak = 0;
 
     for (const a of activities) {
+      const coMatPts = loai === 'dac_thu'
+        ? Number(a.diemCoMat ?? defaultPoints.coMat)
+        : defaultPoints.coMat;
+      const vangPts = loai === 'dac_thu'
+        ? Number(a.diemVang ?? defaultPoints.vang)
+        : defaultPoints.vang;
       const key = `${a.id}:${b.id}`;
       const asg = assignMap.get(key);
       if (!asg) {
@@ -80,7 +113,7 @@ export async function computeLeaderboard(db, loaiRaw, fmt, ms, myChiDoanId = nul
       // If this branch is only attending this activity as an approved make-up slot for another activity,
       // don't double-count points here (points are credited on the original missed activity).
       const asBuSlot = approvedBuSlotMap.get(key);
-      if (loai === 'rieng' && asBuSlot && asBuSlot.gocId !== a.id) {
+      if (loai === 'rieng' && asBuSlot && asBuSlot.gocId !== a.id && !adminAttendanceSet.has(key)) {
         const gocAct = actAllMap.get(asBuSlot.gocId);
         cells[a.id] = {
           status: 'di_bu_slot',
@@ -102,6 +135,16 @@ export async function computeLeaderboard(db, loaiRaw, fmt, ms, myChiDoanId = nul
           diem: coMatPts,
           label: `+${coMatPts}`,
           excelText: `+${coMatPts}`,
+        };
+        soCoMat += 1;
+        if (loai === 'chung') streak = 0;
+      } else if (adminAttendanceSet.has(key)) {
+        cell = {
+          status: 'admin_ghi_nhan',
+          diem: coMatPts,
+          label: `+${coMatPts} (Admin)`,
+          excelText: `+${coMatPts} (Admin)`,
+          note: 'Admin ghi nhận chi đoàn có mặt',
         };
         soCoMat += 1;
         if (loai === 'chung') streak = 0;
@@ -234,8 +277,8 @@ export async function computeLeaderboard(db, loaiRaw, fmt, ms, myChiDoanId = nul
 
   return {
     loai,
-    diemCoMat: coMatPts,
-    diemVang: vangPts,
+    diemCoMat: loai === 'chung' ? defaultPoints.coMat : null,
+    diemVang: loai === 'chung' ? defaultPoints.vang : null,
     myChiDoanId: myChiDoanId || null,
     soCanhCao,
     soHoatDong: activities.length,

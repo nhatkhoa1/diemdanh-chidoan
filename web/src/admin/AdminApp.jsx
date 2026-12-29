@@ -2,17 +2,16 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import './admin.css';
 import AdminOverview from './AdminOverview.jsx';
 import AdminActivities from './AdminActivities.jsx';
-import AdminReview from './AdminReview.jsx';
 import AdminBranches from './AdminBranches.jsx';
 import AdminStats from './AdminStats.jsx';
 import PasswordForm from '../components/PasswordForm.jsx';
+import { DATA_BLOCKS } from '../utils.js';
 import {
   BrandMark,
   IconAlert,
   IconBarChart,
   IconCalendar,
   IconCheckCircle,
-  IconClipboardCheck,
   IconGrid,
   IconLock,
   IconLogOut,
@@ -23,13 +22,12 @@ import {
 
 const NAV = [
   { key: 'overview', label: 'Tổng quan', title: 'Tổng quan quản trị', sub: 'Theo dõi nhanh tình hình điểm danh toàn phường', Icon: IconGrid },
-  { key: 'activities', label: 'Hoạt động', title: 'Quản lý hoạt động', sub: 'Tạo hoạt động chung/riêng, theo dõi trực tiếp và điểm danh bù', Icon: IconCalendar },
-  { key: 'review', label: 'Duyệt', title: 'Duyệt điểm danh & đi bù', sub: 'Kiểm tra ảnh chụp, vị trí GPS và duyệt đơn đăng kí đi bù', Icon: IconClipboardCheck },
-  { key: 'branches', label: 'Chi đoàn', title: 'Quản lý chi đoàn', sub: 'Cập nhật sĩ số, Bí thư, thêm chi đoàn và đặt lại mật khẩu', Icon: IconUsers },
-  { key: 'stats', label: 'BXH', title: 'Bảng xếp hạng & xuất Excel', sub: 'BXH hoạt động chung, BXH hoạt động riêng và xuất Excel', Icon: IconBarChart },
+  { key: 'activities', label: 'Hoạt động', title: 'Quản lý hoạt động', sub: 'Tạo hoạt động, sinh QR điểm danh và theo dõi trực tiếp', Icon: IconCalendar },
+  { key: 'branches', label: 'Chi đoàn', title: 'Quản lý chi đoàn', sub: 'Cập nhật sĩ số, Bí thư và thông tin chi đoàn', Icon: IconUsers },
+  { key: 'stats', label: 'BXH', title: 'Bảng xếp hạng & xuất Excel', sub: 'BXH hoạt động chung, riêng, đặc thù và xuất Excel', Icon: IconBarChart },
 ];
 
-export default function AdminApp({ token, userName, onLogout }) {
+export default function AdminApp({ token, userName, block, onSwitchBlock, onLogout }) {
   const [tab, setTab] = useState('overview');
   const [overview, setOverview] = useState(null);
   const [branches, setBranches] = useState([]);
@@ -42,6 +40,7 @@ export default function AdminApp({ token, userName, onLogout }) {
   const [pwOpen, setPwOpen] = useState(false);
   const [toast, setToast] = useState(null);
   const toastTimer = useRef(null);
+  const blockLabel = DATA_BLOCKS.find(item => item.value === block)?.label || '';
 
   const showToast = useCallback(text => {
     setToast(text);
@@ -57,6 +56,7 @@ export default function AdminApp({ token, userName, onLogout }) {
         body: body !== undefined ? (isForm ? body : JSON.stringify(body)) : undefined,
         headers: {
           Authorization: `Bearer ${token}`,
+          'X-Data-Block': block,
           ...(body !== undefined && !isForm ? { 'Content-Type': 'application/json' } : {}),
         },
       });
@@ -68,7 +68,7 @@ export default function AdminApp({ token, userName, onLogout }) {
       if (!r.ok) throw new Error(data.loi || 'Không kết nối được máy chủ');
       return data;
     },
-    [token, onLogout],
+    [token, block, onLogout],
   );
 
   const reloadAll = useCallback(async () => {
@@ -91,27 +91,12 @@ export default function AdminApp({ token, userName, onLogout }) {
     reloadAll();
   }, [reloadAll]);
 
-  async function quickReview(id, trangThai) {
-    try {
-      await adminApi(`/api/admin/diem-danh/${id}/duyet`, {
-        method: 'POST',
-        body: { trangThai },
-      });
-      showToast(trangThai === 'hop_le' ? 'Đã duyệt hợp lệ' : 'Đã từ chối lượt điểm danh');
-      await reloadAll();
-    } catch (e) {
-      setErr(e.message);
-    }
-  }
-
   async function handleChangePw({ cu, moi }) {
     await adminApi('/api/doi-mat-khau', { method: 'POST', body: { cu, moi } });
     setPwOpen(false);
     showToast('Đã đổi mật khẩu quản trị thành công!');
   }
 
-  const pendingBuCount = overview?.counts?.choDuyetBu || 0;
-  const pendingCount = (overview?.counts?.choDuyet || 0) + pendingBuCount;
   const activeNav = NAV.find(n => n.key === tab) || NAV[0];
 
   return (
@@ -122,7 +107,7 @@ export default function AdminApp({ token, userName, onLogout }) {
           <BrandMark size={44} />
           <div>
             <h1>Hệ thống điểm danh</h1>
-            <p>Đoàn Phường Phú Xuân<br />Thành phố Huế</p>
+            <p>Đoàn Phường Phú Xuân<br />{blockLabel} • Thành phố Huế</p>
           </div>
         </div>
 
@@ -136,9 +121,6 @@ export default function AdminApp({ token, userName, onLogout }) {
             >
               <Icon size={19} />
               <span>{label}</span>
-              {key === 'review' && pendingCount > 0 && (
-                <span className="adm-side-badge">{pendingCount}</span>
-              )}
             </button>
           ))}
         </nav>
@@ -150,6 +132,9 @@ export default function AdminApp({ token, userName, onLogout }) {
           </div>
           <button type="button" className="adm-side-btn" onClick={() => setPwOpen(true)}>
             <IconLock size={17} /> <span>Đổi mật khẩu</span>
+          </button>
+          <button type="button" className="adm-side-btn" onClick={onSwitchBlock}>
+            <IconGrid size={17} /> <span>Chuyển khối</span>
           </button>
           <button type="button" className="adm-side-btn" onClick={() => onLogout('')}>
             <IconLogOut size={17} /> <span>Đăng xuất</span>
@@ -165,12 +150,15 @@ export default function AdminApp({ token, userName, onLogout }) {
             <BrandMark size={36} />
             <div style={{ minWidth: 0 }}>
               <h1 className="header-title">{activeNav.label} • Quản trị</h1>
-              <div className="header-sub">Đoàn Phường Phú Xuân – TP. Huế</div>
+              <div className="header-sub">{blockLabel} • Đoàn Phường Phú Xuân</div>
             </div>
           </div>
           <div style={{ display: 'flex', gap: 6 }}>
             <button type="button" className="icon-btn" onClick={() => setPwOpen(true)} aria-label="Đổi mật khẩu">
               <IconLock size={18} />
+            </button>
+            <button type="button" className="icon-btn" onClick={onSwitchBlock} aria-label="Chuyển khối">
+              <IconGrid size={18} />
             </button>
             <button type="button" className="icon-btn" onClick={() => onLogout('')} aria-label="Đăng xuất">
               <IconLogOut size={18} />
@@ -185,9 +173,13 @@ export default function AdminApp({ token, userName, onLogout }) {
             <p>{activeNav.sub}</p>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span className="chip chip-blue">{blockLabel}</span>
             {overview?.serverNowText && (
               <span className="chip chip-blue">Giờ máy chủ: {overview.serverNowText}</span>
             )}
+            <button type="button" className="btn btn-outline btn-sm" onClick={onSwitchBlock}>
+              <IconGrid size={15} /> Đổi khối
+            </button>
             <button type="button" className="btn btn-outline btn-sm" onClick={reloadAll}>
               <IconRefresh size={15} /> Làm mới
             </button>
@@ -209,7 +201,6 @@ export default function AdminApp({ token, userName, onLogout }) {
           ) : tab === 'overview' ? (
             <AdminOverview
               data={overview}
-              token={token}
               onNavigate={setTab}
               onOpenCreateActivity={() => {
                 setTab('activities');
@@ -220,27 +211,18 @@ export default function AdminApp({ token, userName, onLogout }) {
                 setMonitorId(id);
                 setTab('activities');
               }}
-              onReviewDecision={quickReview}
               onZoomPhoto={(url, caption) => setZoom({ url, caption })}
             />
           ) : tab === 'activities' ? (
             <AdminActivities
               api={adminApi}
               token={token}
+              block={block}
               branches={branches}
               monitorId={monitorId}
               setMonitorId={setMonitorId}
               createTrigger={createTrigger}
               onClearCreateTrigger={() => setCreateTrigger(false)}
-              onChanged={reloadAll}
-              onToast={showToast}
-              onZoomPhoto={(url, caption) => setZoom({ url, caption })}
-            />
-          ) : tab === 'review' ? (
-            <AdminReview
-              api={adminApi}
-              token={token}
-              pendingBuCount={pendingBuCount}
               onChanged={reloadAll}
               onToast={showToast}
               onZoomPhoto={(url, caption) => setZoom({ url, caption })}
@@ -253,7 +235,7 @@ export default function AdminApp({ token, userName, onLogout }) {
               onToast={showToast}
             />
           ) : (
-            <AdminStats api={adminApi} token={token} onToast={showToast} />
+            <AdminStats api={adminApi} token={token} block={block} onToast={showToast} />
           )}
         </main>
       </div>
@@ -269,7 +251,6 @@ export default function AdminApp({ token, userName, onLogout }) {
           >
             <Icon size={20} />
             <span>{label}</span>
-            {key === 'review' && pendingCount > 0 && <span className="nav-badge">{pendingCount}</span>}
           </button>
         ))}
       </nav>

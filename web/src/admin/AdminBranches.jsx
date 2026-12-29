@@ -2,9 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   IconAlert,
   IconCheck,
-  IconCopy,
   IconEdit,
-  IconKey,
   IconSearch,
   IconUserPlus,
   IconX,
@@ -21,9 +19,6 @@ export default function AdminBranches({ api, branches, onReload, onToast }) {
   const [formErr, setFormErr] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // Temp password modal (shown once)
-  const [cred, setCred] = useState(null);
-
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return branches;
@@ -31,7 +26,6 @@ export default function AdminBranches({ api, branches, onReload, onToast }) {
       b =>
         b.ten.toLowerCase().includes(q) ||
         (b.biThu || '').toLowerCase().includes(q) ||
-        (b.tenDangNhap || '').toLowerCase().includes(q) ||
         (b.ma || '').toLowerCase().includes(q),
     );
   }, [branches, query]);
@@ -76,8 +70,6 @@ export default function AdminBranches({ api, branches, onReload, onToast }) {
       biThu: '',
       siSo: '0',
       ma: '',
-      tenDangNhap: '',
-      matKhau: '',
     });
   }
 
@@ -107,16 +99,10 @@ export default function AdminBranches({ api, branches, onReload, onToast }) {
             biThu: modal.biThu,
             siSo: modal.siSo,
             ma: modal.ma,
-            tenDangNhap: modal.tenDangNhap,
-            matKhau: modal.matKhau,
           },
         });
         setModal(null);
-        setCred({
-          title: `Đã tạo Chi đoàn ${res.ten}`,
-          tenDangNhap: res.tenDangNhap,
-          matKhauTam: res.matKhauTam,
-        });
+        onToast(`Đã tạo chi đoàn ${res.ten}`);
       } else {
         await api(`/api/admin/chi-doan/${modal.id}`, {
           method: 'PUT',
@@ -138,39 +124,6 @@ export default function AdminBranches({ api, branches, onReload, onToast }) {
     }
   }
 
-  async function resetPassword(b) {
-    const ok = window.confirm(
-      `Đặt lại mật khẩu cho Chi đoàn ${b.ten} (${b.tenDangNhap})?\nMật khẩu cũ sẽ không còn dùng được và chi đoàn sẽ phải đổi mật khẩu ở lần đăng nhập kế tiếp.`,
-    );
-    if (!ok) return;
-    setErr('');
-    try {
-      const res = await api(`/api/admin/chi-doan/${b.id}/reset-password`, {
-        method: 'POST',
-        body: {},
-      });
-      setCred({
-        title: `Mật khẩu mới — Chi đoàn ${b.ten}`,
-        tenDangNhap: res.tenDangNhap,
-        matKhauTam: res.matKhauTam,
-      });
-      await onReload();
-    } catch (x) {
-      setErr(x.message);
-    }
-  }
-
-  async function copyText(text, label) {
-    try {
-      await navigator.clipboard.writeText(text);
-      onToast(`Đã sao chép ${label}`);
-    } catch {
-      onToast('Không thể sao chép tự động, vui lòng bôi đen để copy.');
-    }
-  }
-
-  const totalMembers = branches.reduce((s, b) => s + (b.siSo || 0), 0);
-
   return (
     <div className="stack">
       <div className="adm-toolbar">
@@ -178,7 +131,7 @@ export default function AdminBranches({ api, branches, onReload, onToast }) {
           <IconSearch size={16} />
           <input
             className="input"
-            aria-label="Tìm chi đoàn, Bí thư, tài khoản hoặc mã"
+            aria-label="Tìm chi đoàn, Bí thư hoặc mã"
             value={query}
             onChange={e => setQuery(e.target.value)}
           />
@@ -196,10 +149,6 @@ export default function AdminBranches({ api, branches, onReload, onToast }) {
         </div>
       </div>
 
-      <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-        Hiển thị <strong>{filtered.length}/{branches.length}</strong> chi đoàn • Tổng sĩ số đã nhập: <strong>{totalMembers}</strong> đoàn viên. Bạn có thể gõ sĩ số trực tiếp ngay trong bảng rồi bấm <strong>Lưu sĩ số</strong>.
-      </div>
-
       {err && <div className="alert alert-error"><IconAlert size={18} /><span>{err}</span></div>}
 
       <div className="adm-table-wrap">
@@ -208,7 +157,6 @@ export default function AdminBranches({ api, branches, onReload, onToast }) {
             <tr>
               <th className="adm-sticky-col">Chi đoàn</th>
               <th>Bí thư</th>
-              <th>Tài khoản</th>
               <th>Mã</th>
               <th>Sĩ số</th>
               <th>Hợp lệ</th>
@@ -223,14 +171,6 @@ export default function AdminBranches({ api, branches, onReload, onToast }) {
                 <tr key={b.id}>
                   <td className="adm-sticky-col"><strong>{b.ten}</strong></td>
                   <td>{b.biThu || <span style={{ color: 'var(--text-muted)' }}>—</span>}</td>
-                  <td>
-                    <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12.5 }}>{b.tenDangNhap || '—'}</span>
-                    {b.doiMk && (
-                      <span className="badge badge-warning" style={{ marginLeft: 6, padding: '2px 7px', fontSize: 10.5 }}>
-                        Chưa đổi MK
-                      </span>
-                    )}
-                  </td>
                   <td><span className="chip chip-slate">{b.ma}</span></td>
                   <td>
                     <input
@@ -247,15 +187,6 @@ export default function AdminBranches({ api, branches, onReload, onToast }) {
                     <div className="adm-actions">
                       <button type="button" className="adm-act-btn" onClick={() => openEdit(b)}>
                         <IconEdit size={13} /> Sửa
-                      </button>
-                      <button
-                        type="button"
-                        className="adm-act-btn"
-                        title="Đặt lại mật khẩu"
-                        disabled={!b.taiKhoanId}
-                        onClick={() => resetPassword(b)}
-                      >
-                        <IconKey size={13} /> Đặt lại MK
                       </button>
                     </div>
                   </td>
@@ -305,29 +236,6 @@ export default function AdminBranches({ api, branches, onReload, onToast }) {
                 />
               </label>
 
-              {modal.mode === 'create' && (
-                <div className="adm-form-grid cols-2">
-                  <label className="field">
-                    <span className="field-label">Tên đăng nhập *</span>
-                    <input
-                      className="input"
-                      value={modal.tenDangNhap}
-                      onChange={e => setModal(m => ({ ...m, tenDangNhap: e.target.value }))}
-                      autoCapitalize="none"
-                      required
-                    />
-                  </label>
-                  <label className="field">
-                    <span className="field-label">Mật khẩu tạm (tự sinh nếu trống)</span>
-                    <input
-                      className="input"
-                      value={modal.matKhau}
-                      onChange={e => setModal(m => ({ ...m, matKhau: e.target.value }))}
-                    />
-                  </label>
-                </div>
-              )}
-
               <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
                 <button type="button" className="btn btn-outline btn-sm" onClick={() => setModal(null)}>Hủy</button>
                 <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>
@@ -340,48 +248,6 @@ export default function AdminBranches({ api, branches, onReload, onToast }) {
         </div>
       )}
 
-      {/* One-time credentials modal */}
-      {cred && (
-        <div className="adm-modal-backdrop" onClick={() => setCred(null)}>
-          <div className="adm-modal" style={{ maxWidth: 460 }} onClick={e => e.stopPropagation()}>
-            <div className="sheet-header">
-              <h3 style={{ margin: 0, fontSize: 18 }}>{cred.title}</h3>
-              <button type="button" className="icon-btn dark" onClick={() => setCred(null)} aria-label="Đóng">
-                <IconX size={18} />
-              </button>
-            </div>
-            <div className="stack">
-              <div className="alert alert-warning" style={{ fontSize: 13 }}>
-                <IconAlert size={18} />
-                <span>Hãy sao chép mật khẩu tạm ngay. Vì lý do bảo mật, hệ thống sẽ không hiển thị lại mật khẩu này.</span>
-              </div>
-              <div className="adm-cred-box">
-                <div>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>Tên đăng nhập</div>
-                  <div className="adm-cred-row">
-                    <span>{cred.tenDangNhap}</span>
-                    <button type="button" className="adm-act-btn" onClick={() => copyText(cred.tenDangNhap, 'tên đăng nhập')}>
-                      <IconCopy size={14} /> Copy
-                    </button>
-                  </div>
-                </div>
-                <div>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>Mật khẩu tạm (phải đổi khi đăng nhập)</div>
-                  <div className="adm-cred-row">
-                    <span>{cred.matKhauTam}</span>
-                    <button type="button" className="adm-act-btn" onClick={() => copyText(cred.matKhauTam, 'mật khẩu tạm')}>
-                      <IconCopy size={14} /> Copy
-                    </button>
-                  </div>
-                </div>
-              </div>
-              <button type="button" className="btn btn-primary" onClick={() => setCred(null)}>
-                Đã lưu lại, đóng
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

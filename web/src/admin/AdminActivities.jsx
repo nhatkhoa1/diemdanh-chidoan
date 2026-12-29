@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import QRCode from 'qrcode';
 import { formatDistance, LOAI_META, TRANG_THAI_META } from '../utils.js';
 import SecurePhoto from './SecurePhoto.jsx';
 import {
   IconAlert,
   IconArrowLeft,
   IconCalendar,
-  IconCheck,
   IconClock,
+  IconCopy,
   IconCrosshair,
   IconEdit,
   IconExternal,
@@ -31,6 +32,7 @@ function defaultForm() {
     id: null,
     ten: '',
     loai: 'chung',
+    diemCoMat: '',
     diaChi: '',
     gioMo: toLocalInput(now),
     gioDong: toLocalInput(end),
@@ -44,6 +46,7 @@ function defaultForm() {
 export default function AdminActivities({
   api,
   token,
+  block,
   branches,
   monitorId,
   setMonitorId,
@@ -73,12 +76,50 @@ export default function AdminActivities({
   const [monLoading, setMonLoading] = useState(false);
   const [monFilter, setMonFilter] = useState('all');
   const [monQuery, setMonQuery] = useState('');
+  const [makeupBusyId, setMakeupBusyId] = useState(null);
+  const [makeupQueue, setMakeupQueue] = useState([]);
 
-  // Make-up check-in modal (điểm danh bù)
-  const [makeup, setMakeup] = useState(null);
-  const [makeupCount, setMakeupCount] = useState('');
-  const [makeupBusy, setMakeupBusy] = useState(false);
-  const [makeupErr, setMakeupErr] = useState('');
+  const [qrDialog, setQrDialog] = useState(null);
+  const [qrBusy, setQrBusy] = useState(false);
+  const [qrError, setQrError] = useState('');
+  const [qrCopyError, setQrCopyError] = useState('');
+
+  async function openQr(activity) {
+    setQrDialog({ activity, image: '', url: '' });
+    setQrBusy(true);
+    setQrError('');
+    setQrCopyError('');
+    try {
+      const { ticket } = await api(`/api/admin/hoat-dong/${activity.id}/qr`);
+      const link = new URL(window.location.href);
+      link.pathname = '/';
+      link.search = '';
+      link.searchParams.set('checkin', String(activity.id));
+      link.searchParams.set('ticket', ticket);
+      const url = link.toString();
+      const image = await QRCode.toDataURL(url, {
+        width: 280,
+        margin: 2,
+        errorCorrectionLevel: 'M',
+      });
+      setQrDialog({ activity, image, url });
+    } catch (e) {
+      setQrError(e.message);
+    } finally {
+      setQrBusy(false);
+    }
+  }
+
+  async function copyQrLink() {
+    if (!qrDialog?.url) return;
+    try {
+      await navigator.clipboard.writeText(qrDialog.url);
+      setQrCopyError('');
+      onToast('Đã sao chép liên kết điểm danh');
+    } catch {
+      setQrCopyError('Không sao chép được tự động; hãy chọn và sao chép liên kết bên trên.');
+    }
+  }
 
   const loadList = useCallback(async () => {
     setLoading(true);
@@ -107,6 +148,29 @@ export default function AdminActivities({
     }
   }, [api]);
 
+  async function toggleAdminAttendance(row) {
+    const undo = row.adminAttendance;
+    if (undo && !window.confirm(`Hoàn tác ghi nhận có mặt của chi đoàn ${row.ten}? Điểm sẽ được tính lại theo dữ liệu trước đó.`)) {
+      return;
+    }
+
+    setMakeupBusyId(row.chiDoanId);
+    setErr('');
+    try {
+      await api(
+        `/api/admin/hoat-dong/${monitorId}/chi-doan/${row.chiDoanId}/ghi-nhan-co-mat`,
+        { method: undo ? 'DELETE' : 'POST' },
+      );
+      onToast(undo ? 'Đã hoàn tác ghi nhận có mặt' : 'Đã ghi nhận chi đoàn có mặt');
+      await loadMonitor(monitorId);
+      onChanged?.();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setMakeupBusyId(null);
+    }
+  }
+
   useEffect(() => {
     loadList();
   }, [loadList]);
@@ -115,6 +179,21 @@ export default function AdminActivities({
     if (monitorId) loadMonitor(monitorId);
     else setMonitor(null);
   }, [monitorId, loadMonitor]);
+
+  useEffect(() => {
+    if (!formOpen) return undefined;
+    let active = true;
+    api('/api/admin/dang-ky-bu')
+      .then(rows => {
+        if (active) setMakeupQueue(rows);
+      })
+      .catch(e => {
+        if (active) setFormErr(e.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [formOpen, api]);
 
   useEffect(() => {
     if (createTrigger) {
@@ -135,6 +214,7 @@ export default function AdminActivities({
       id: a.id,
       ten: a.ten,
       loai: a.loai,
+      diemCoMat: a.diemCoMat != null ? String(a.diemCoMat) : '',
       diaChi: a.diaChi || '',
       gioMo: a.gioMoInput,
       gioDong: a.gioDongInput,
@@ -179,14 +259,30 @@ export default function AdminActivities({
     setLocBusy(true);
     setFormErr('');
     navigator.geolocation.getCurrentPosition(
-      p => {
+      async p => {
+        const lat = String(p.coords.latitude);
+        const lng = String(p.coords.longitude);
         setForm(f => ({
           ...f,
-          lat: String(p.coords.latitude),
-          lng: String(p.coords.longitude),
+          diaChi: '',
+          lat,
+          lng,
           pinLabel: 'Vị trí hiện tại của bạn',
         }));
-        setLocBusy(false);
+        try {
+          const found = await api(`/api/admin/geocode/reverse?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`);
+          setForm(f => ({
+            ...f,
+            diaChi: found.displayName,
+            lat,
+            lng,
+            pinLabel: found.displayName,
+          }));
+        } catch (e) {
+          setFormErr(`Đã ghim tọa độ GPS nhưng chưa tra được địa chỉ: ${e.message}`);
+        } finally {
+          setLocBusy(false);
+        }
       },
       () => {
         setLocBusy(false);
@@ -204,6 +300,7 @@ export default function AdminActivities({
       const payload = {
         ten: form.ten,
         loai: form.loai,
+        diemCoMat: form.diemCoMat,
         diaChi: form.diaChi.trim(),
         gioMo: form.gioMo,
         gioDong: form.gioDong,
@@ -213,8 +310,9 @@ export default function AdminActivities({
       };
       if (form.id) {
         const res = await api(`/api/admin/hoat-dong/${form.id}`, { method: 'PUT', body: payload });
-        let msg = res.keptWithData
-          ? `Đã cập nhật (giữ lại ${res.keptWithData} chi đoàn đã có dữ liệu)`
+        const keptCount = (res.keptWithData || 0) + (res.keptForMakeup || 0);
+        let msg = keptCount
+          ? `Đã cập nhật (giữ lại ${keptCount} chi đoàn đã có dữ liệu hoặc đăng ký đi bù)`
           : 'Đã cập nhật hoạt động';
         if (payload.diaChi && !res.geocoded) {
           msg += ' • Chưa định vị được địa chỉ trên bản đồ';
@@ -257,48 +355,6 @@ export default function AdminActivities({
     }
   }
 
-  async function handleDecide(diemDanhId, trangThai) {
-    try {
-      await api(`/api/admin/diem-danh/${diemDanhId}/duyet`, {
-        method: 'POST',
-        body: { trangThai },
-      });
-      onToast(trangThai === 'hop_le' ? 'Đã duyệt hợp lệ' : 'Đã từ chối lượt điểm danh');
-      await loadMonitor(monitorId);
-      await loadList();
-      onChanged?.();
-    } catch (x) {
-      setErr(x.message);
-    }
-  }
-
-  async function handleMakeupSubmit(e) {
-    e.preventDefault();
-    if (!makeup) return;
-    setMakeupBusy(true);
-    setMakeupErr('');
-    try {
-      await api('/api/admin/diem-danh/bu', {
-        method: 'POST',
-        body: {
-          hoatDongId: monitor.activity.id,
-          chiDoanId: makeup.chiDoanId,
-          soCoMat: Number(makeupCount),
-        },
-      });
-      onToast(`Đã điểm danh bù cho Chi đoàn ${makeup.ten}`);
-      setMakeup(null);
-      setMakeupCount('');
-      await loadMonitor(monitorId);
-      await loadList();
-      onChanged?.();
-    } catch (x) {
-      setMakeupErr(x.message);
-    } finally {
-      setMakeupBusy(false);
-    }
-  }
-
   const filteredList = useMemo(() => {
     const q = query.trim().toLowerCase();
     return list.filter(a => {
@@ -310,16 +366,30 @@ export default function AdminActivities({
 
   const pickerBranches = useMemo(() => {
     const q = branchSearch.trim().toLowerCase();
-    return q
+    const matches = q
       ? branches.filter(b => b.ten.toLowerCase().includes(q) || (b.biThu || '').toLowerCase().includes(q))
       : branches;
-  }, [branches, branchSearch]);
+    return [...matches].sort((a, b) => {
+      const aPending = makeupQueue.some(item => item.chiDoanId === a.id && item.trangThai === 'cho_xep_lich');
+      const bPending = makeupQueue.some(item => item.chiDoanId === b.id && item.trangThai === 'cho_xep_lich');
+      if (aPending !== bPending) return aPending ? -1 : 1;
+      return a.ten.localeCompare(b.ten, 'vi');
+    });
+  }, [branches, branchSearch, makeupQueue]);
+  const makeupQueueByBranch = useMemo(
+    () => new Map(makeupQueue.map(item => [item.chiDoanId, item])),
+    [makeupQueue],
+  );
+  const selectedBranches = useMemo(
+    () => branches.filter(branch => form.chiDoanIds.includes(branch.id)),
+    [branches, form.chiDoanIds],
+  );
 
   const monRows = useMemo(() => {
     if (!monitor) return [];
     const q = monQuery.trim().toLowerCase();
     return monitor.chiDoans.filter(r => {
-      if (monFilter === 'thieu' && (r.trangThai === 'hop_le' || r.trangThai === 'cho_duyet')) return false;
+      if (monFilter === 'thieu' && (r.trangThai === 'hop_le' || r.trangThai === 'cho_duyet' || r.adminAttendance)) return false;
       else if (monFilter !== 'all' && monFilter !== 'thieu' && r.tinhTrang !== monFilter) return false;
       if (q && !r.ten.toLowerCase().includes(q) && !(r.biThu || '').toLowerCase().includes(q)) return false;
       return true;
@@ -332,9 +402,9 @@ export default function AdminActivities({
     const act = monitor?.activity;
     const rows = monitor?.chiDoans || [];
     const cOk = rows.filter(r => r.trangThai === 'hop_le').length;
-    const cWait = rows.filter(r => r.trangThai === 'cho_duyet').length;
     const cRej = rows.filter(r => r.trangThai === 'tu_choi').length;
-    const cMiss = rows.filter(r => !r.trangThai).length;
+    const cAdmin = rows.filter(r => r.adminAttendance).length;
+    const cMiss = rows.filter(r => !r.trangThai && !r.adminAttendance).length;
 
     mainView = (
       <div className="stack">
@@ -394,22 +464,23 @@ export default function AdminActivities({
                     Mở: {act.gioMo} • Đóng: {act.gioDong}
                   </div>
                 </div>
-                <button type="button" className="adm-act-btn" onClick={() => {
-                  const found = list.find(x => x.id === act.id);
-                  openEdit(found || { ...act, chiDoanIds: rows.map(r => r.chiDoanId) });
-                }}>
-                  <IconEdit size={14} /> Sửa
-                </button>
+                <div className="adm-actions">
+                  <button type="button" className="adm-act-btn" onClick={() => openQr(act)}>
+                    QR điểm danh
+                  </button>
+                  <button type="button" className="adm-act-btn" onClick={() => {
+                    const found = list.find(x => x.id === act.id);
+                    openEdit(found || { ...act, chiDoanIds: rows.map(r => r.chiDoanId) });
+                  }}>
+                    <IconEdit size={14} /> Sửa
+                  </button>
+                </div>
               </div>
 
               <div className="adm-kpi-grid" style={{ marginTop: 12 }}>
                 <div className="adm-kpi" style={{ padding: 12 }}>
                   <span className="adm-kpi-label">Hợp lệ</span>
                   <div className="adm-kpi-num" style={{ fontSize: 22, color: 'var(--success)' }}>{cOk}/{rows.length}</div>
-                </div>
-                <div className="adm-kpi" style={{ padding: 12 }}>
-                  <span className="adm-kpi-label">Chờ duyệt</span>
-                  <div className="adm-kpi-num" style={{ fontSize: 22, color: 'var(--warning)' }}>{cWait}</div>
                 </div>
                 <div className="adm-kpi" style={{ padding: 12 }}>
                   <span className="adm-kpi-label">Từ chối</span>
@@ -419,6 +490,10 @@ export default function AdminActivities({
                   <span className="adm-kpi-label">Chưa gửi / Vắng</span>
                   <div className="adm-kpi-num" style={{ fontSize: 22 }}>{cMiss}</div>
                 </div>
+                <div className="adm-kpi" style={{ padding: 12 }}>
+                  <span className="adm-kpi-label">Admin ghi nhận có mặt</span>
+                  <div className="adm-kpi-num" style={{ fontSize: 22, color: 'var(--success)' }}>{cAdmin}</div>
+                </div>
               </div>
             </div>
 
@@ -427,8 +502,8 @@ export default function AdminActivities({
                 {[
                   ['all', `Tất cả (${rows.length})`],
                   ['thieu', `Còn thiếu (${cMiss + cRej})`],
-                  ['cho_duyet', `Chờ duyệt (${cWait})`],
                   ['hop_le', `Hợp lệ (${cOk})`],
+                  ['admin_ghi_nhan', `Admin ghi nhận (${cAdmin})`],
                 ].map(([k, lbl]) => (
                   <button
                     key={k}
@@ -469,11 +544,15 @@ export default function AdminActivities({
                     <tr><td colSpan={7} style={{ textAlign: 'center', padding: 24, color: 'var(--text-muted)' }}>Không có chi đoàn phù hợp.</td></tr>
                   ) : monRows.map(r => {
                     const st = TRANG_THAI_META[r.tinhTrang] || TRANG_THAI_META.vang;
-                    const canMakeup = !r.trangThai || r.trangThai === 'tu_choi';
                     return (
-                      <tr key={r.chiDoanId}>
+                      <tr key={r.chiDoanId} className={r.diBu ? 'adm-makeup-row' : undefined}>
                         <td className="adm-sticky-col">
                           <strong>{r.ten}</strong>
+                          {r.adminAttendance ? (
+                            <span className="badge badge-success">Admin ghi nhận có mặt</span>
+                          ) : r.diBu ? (
+                            <span className="adm-makeup-tag">Đi bù</span>
+                          ) : null}
                           <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{r.biThu || '—'}</div>
                         </td>
                         <td><span className={`badge ${st.cls}`}>{st.label}</span></td>
@@ -483,6 +562,7 @@ export default function AdminActivities({
                               diemDanhId={r.diemDanhId}
                               coAnh={r.coAnh}
                               token={token}
+                              block={block}
                               onClick={url => onZoomPhoto(url, `Chi đoàn ${r.ten} — ${act.ten}`)}
                               style={{ width: 52, height: 39, borderRadius: 7, objectFit: 'cover', display: 'block' }}
                             />
@@ -499,16 +579,6 @@ export default function AdminActivities({
                         </td>
                         <td>
                           <div className="adm-actions">
-                            {r.trangThai === 'cho_duyet' && (
-                              <>
-                                <button type="button" className="adm-act-btn success" onClick={() => handleDecide(r.diemDanhId, 'hop_le')}>
-                                  <IconCheck size={14} /> Duyệt
-                                </button>
-                                <button type="button" className="adm-act-btn reject" onClick={() => handleDecide(r.diemDanhId, 'tu_choi')}>
-                                  <IconX size={14} /> Từ chối
-                                </button>
-                              </>
-                            )}
                             {r.diemDanhId && (r.lat || r.lng) ? (
                               <a
                                 href={`https://www.google.com/maps?q=${encodeURIComponent(`${r.lat},${r.lng}`)}`}
@@ -521,15 +591,29 @@ export default function AdminActivities({
                                 <IconExternal size={13} />
                               </a>
                             ) : null}
-                            {canMakeup && (
+                            {r.adminAttendance ? (
                               <button
                                 type="button"
                                 className="adm-act-btn"
-                                onClick={() => { setMakeup(r); setMakeupCount(''); setMakeupErr(''); }}
+                                onClick={() => toggleAdminAttendance(r)}
+                                disabled={makeupBusyId === r.chiDoanId}
+                                title="Hoàn tác ghi nhận có mặt"
                               >
-                                Điểm danh bù
+                                {makeupBusyId === r.chiDoanId ? 'Đang xử lý…' : 'Hoàn tác'}
                               </button>
-                            )}
+                            ) : act.pha !== 'sap_mo'
+                              && ['chung', 'rieng'].includes(act.loai)
+                              && (!r.trangThai || r.trangThai === 'tu_choi') ? (
+                              <button
+                                type="button"
+                                className="adm-act-btn"
+                                onClick={() => toggleAdminAttendance(r)}
+                                disabled={makeupBusyId === r.chiDoanId}
+                                title="Ghi nhận chi đoàn có mặt khi không có điện thoại"
+                              >
+                                {makeupBusyId === r.chiDoanId ? 'Đang xử lý…' : 'Ghi nhận có mặt'}
+                              </button>
+                            ) : null}
                           </div>
                         </td>
                       </tr>
@@ -541,52 +625,6 @@ export default function AdminActivities({
           </>
         )}
 
-        {/* Make-up modal */}
-        {makeup && (
-          <div className="adm-modal-backdrop" onClick={() => setMakeup(null)}>
-            <div className="adm-modal" style={{ maxWidth: 440 }} onClick={e => e.stopPropagation()}>
-              <div className="sheet-header">
-                <div>
-                  <h3 style={{ margin: 0, fontSize: 17 }}>Điểm danh bù</h3>
-                  <p style={{ margin: '2px 0 0', fontSize: 13, color: 'var(--text-secondary)' }}>
-                    Chi đoàn <strong>{makeup.ten}</strong>
-                  </p>
-                </div>
-                <button type="button" className="icon-btn dark" onClick={() => setMakeup(null)} aria-label="Đóng">
-                  <IconX size={18} />
-                </button>
-              </div>
-              <form className="stack" onSubmit={handleMakeupSubmit}>
-                {makeupErr && <div className="alert alert-error"><IconAlert size={17} /><span>{makeupErr}</span></div>}
-                <div className="alert alert-info" style={{ fontSize: 12.5 }}>
-                  <span>Lượt điểm danh bù sẽ được ghi nhận ngay trạng thái <strong>Hợp lệ</strong> theo giờ máy chủ.</span>
-                </div>
-                <label className="field">
-                  <span className="field-label">
-                    Số đoàn viên có mặt {makeup.siSo > 0 ? `(tối đa ${makeup.siSo})` : ''}
-                  </span>
-                  <input
-                    className="input"
-                    type="number"
-                    min="1"
-                    max={makeup.siSo > 0 ? makeup.siSo : undefined}
-                    value={makeupCount}
-                    onChange={e => setMakeupCount(e.target.value)}
-                    required
-                    autoFocus
-                  />
-                </label>
-                <div style={{ display: 'flex', gap: 10 }}>
-                  <button type="button" className="btn btn-outline" onClick={() => setMakeup(null)}>Hủy</button>
-                  <button type="submit" className="btn btn-primary" disabled={makeupBusy}>
-                    {makeupBusy && <span className="spinner" />}
-                    Xác nhận bù
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
       </div>
     );
   } else {
@@ -677,14 +715,13 @@ export default function AdminActivities({
                   <div className="adm-progress-row">
                     <span>
                       Hợp lệ <strong style={{ color: 'var(--success)' }}>{a.hopLe}</strong> •
-                      Chờ <strong style={{ color: 'var(--warning)' }}>{a.choDuyet}</strong> •
-                      Thiếu <strong>{a.chuaGui + a.tuChoi}</strong>
+                      Từ chối <strong style={{ color: 'var(--danger)' }}>{a.tuChoi}</strong> •
+                      Chưa gửi <strong>{a.chuaGui}</strong>
                     </span>
                     <strong>{Math.round(((a.hopLe) * 100) / total)}%</strong>
                   </div>
                   <div className="adm-progress-bar">
                     <div className="adm-seg-ok" style={{ width: `${(a.hopLe * 100) / total}%` }} />
-                    <div className="adm-seg-wait" style={{ width: `${(a.choDuyet * 100) / total}%` }} />
                     <div className="adm-seg-bad" style={{ width: `${(a.tuChoi * 100) / total}%` }} />
                   </div>
                 </div>
@@ -695,11 +732,18 @@ export default function AdminActivities({
                       ? 'Hoạt động chung'
                       : a.loai === 'rieng'
                       ? 'Hoạt động riêng'
+                      : a.loai === 'dac_thu'
+                      ? 'Hoạt động đặc thù'
                       : 'Hoạt động khác'}
                   </span>
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => setMonitorId(a.id)}>
-                    Theo dõi & bù
-                  </button>
+                  <div className="adm-actions">
+                    <button type="button" className="btn btn-outline btn-sm" onClick={() => openQr(a)}>
+                      QR điểm danh
+                    </button>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => setMonitorId(a.id)}>
+                      Theo dõi
+                    </button>
+                  </div>
                 </div>
               </div>
             );
@@ -713,6 +757,49 @@ export default function AdminActivities({
   return (
     <>
       {mainView}
+
+      {qrDialog && (
+        <div className="adm-modal-backdrop" onClick={() => setQrDialog(null)}>
+          <div className="adm-modal" style={{ maxWidth: 430 }} onClick={event => event.stopPropagation()}>
+            <div className="sheet-header">
+              <div>
+                <h3 style={{ margin: 0, fontSize: 18 }}>QR điểm danh</h3>
+                <p style={{ margin: '2px 0 0', fontSize: 13, color: 'var(--text-secondary)' }}>
+                  {qrDialog.activity.ten}
+                </p>
+              </div>
+              <button type="button" className="icon-btn dark" onClick={() => setQrDialog(null)} aria-label="Đóng">
+                <IconX size={18} />
+              </button>
+            </div>
+            {qrBusy ? (
+              <div className="loading-center"><span className="spinner dark" /> Đang tạo mã QR…</div>
+            ) : qrError ? (
+              <div className="alert alert-error" role="alert"><IconAlert size={18} /><span>{qrError}</span></div>
+            ) : (
+              <div className="stack-sm">
+                <img
+                  src={qrDialog.image}
+                  alt={`Mã QR điểm danh ${qrDialog.activity.ten}`}
+                  style={{ width: 280, maxWidth: '100%', alignSelf: 'center', imageRendering: 'pixelated' }}
+                />
+                <div className="alert alert-info" style={{ fontSize: 12.5 }}>
+                  <IconAlert size={17} />
+                  <span>Mã chỉ dùng cho hoạt động này và hết hạn sau giờ đóng điểm danh. Hãy chỉ chia sẻ cho người tham gia.</span>
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                  Hạn điểm danh: {qrDialog.activity.gioDong}
+                </div>
+                <input className="input" value={qrDialog.url} readOnly aria-label="Liên kết điểm danh" />
+                <button type="button" className="btn btn-outline" onClick={copyQrLink}>
+                  <IconCopy size={16} /> Sao chép liên kết
+                </button>
+                {qrCopyError && <p className="helper-note">{qrCopyError}</p>}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Create / Edit Activity Modal (available in both list & monitor views) */}
       {formOpen && (
@@ -755,9 +842,41 @@ export default function AdminActivities({
                 >
                   <option value="chung">Hoạt động chung</option>
                   <option value="rieng">Hoạt động riêng</option>
+                  <option value="dac_thu">Hoạt động đặc thù</option>
                   <option value="khac">Hoạt động khác</option>
                 </select>
               </label>
+
+              {form.loai === 'chung' && makeupQueue.some(item => item.trangThai === 'cho_xep_lich') && (
+                <div className="alert alert-warning">
+                  <IconAlert size={17} />
+                  <span>
+                    Có {makeupQueue.filter(item => item.trangThai === 'cho_xep_lich').length} chi đoàn đăng ký bù;
+                    hoạt động chung sẽ tự gán các chi đoàn này vì bao gồm toàn bộ chi đoàn.
+                  </span>
+                </div>
+              )}
+
+              {form.loai === 'dac_thu' && (
+                <div className="card-flat stack-sm" style={{ padding: 14 }}>
+                  <label className="field">
+                    <span className="field-label">Điểm cộng khi tham gia *</span>
+                    <input
+                      className="input"
+                      type="number"
+                      min="1"
+                      max="2147483647"
+                      step="1"
+                      value={form.diemCoMat}
+                      onChange={e => setForm(f => ({ ...f, diemCoMat: e.target.value }))}
+                      required
+                    />
+                  </label>
+                  <p className="helper-note" style={{ margin: 0 }}>
+                    Điểm này áp dụng cho chi đoàn được chọn; hoạt động đặc thù không trừ điểm khi vắng.
+                  </p>
+                </div>
+              )}
 
               <div className="adm-form-grid cols-2">
                 <label className="field">
@@ -846,7 +965,7 @@ export default function AdminActivities({
                 )}
 
                 <p className="helper-note" style={{ textAlign: 'left', marginTop: 8 }}>
-                  Chỉ cần nhập địa chỉ bằng tay — khi lưu, hệ thống tự thử định vị trên bản đồ. Nếu địa điểm nhỏ chưa có trên bản đồ, hoạt động vẫn lưu bình thường.
+                  Bấm lấy GPS để tra địa chỉ qua OpenStreetMap, hoặc nhập/sửa địa chỉ bằng tay. Tọa độ GPS vẫn được dùng để kiểm tra bán kính.
                 </p>
               </div>
 
@@ -876,15 +995,45 @@ export default function AdminActivities({
                     <input
                       className="input"
                       aria-label="Tìm chi đoàn"
+                      placeholder="Gõ để lọc — cần bấm thẻ để chọn"
                       value={branchSearch}
                       onChange={e => setBranchSearch(e.target.value)}
                     />
                   </div>
+                  {selectedBranches.length > 0 && (
+                    <div className="adm-selected-branches" aria-label="Chi đoàn đã chọn">
+                      {selectedBranches.map(branch => (
+                        <button
+                          key={branch.id}
+                          type="button"
+                          className="adm-selected-branch"
+                          onClick={() => setForm(f => ({
+                            ...f,
+                            chiDoanIds: f.chiDoanIds.filter(id => id !== branch.id),
+                          }))}
+                          aria-label={`Bỏ chọn ${branch.ten}`}
+                          title={`Bỏ chọn ${branch.ten}`}
+                        >
+                          <span>{branch.ten}</span>
+                          {makeupQueueByBranch.get(branch.id)?.trangThai === 'cho_xep_lich' && (
+                            <span className="adm-makeup-priority-tag">Ưu tiên bù</span>
+                          )}
+                          <IconX size={14} />
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <div className="adm-branch-picker">
                     {pickerBranches.map(b => {
                       const checked = form.chiDoanIds.includes(b.id);
+                      const request = makeupQueueByBranch.get(b.id);
+                      const waitingForActivity = request?.trangThai === 'cho_xep_lich';
+                      const assignedHere = request?.trangThai === 'da_xep_lich' && request.hoatDongId === form.id;
                       return (
-                        <label key={b.id} className="adm-pick-item">
+                        <label
+                          key={b.id}
+                          className={`adm-pick-item ${checked ? 'selected' : ''} ${waitingForActivity || assignedHere ? 'makeup-priority' : ''}`}
+                        >
                           <input
                             type="checkbox"
                             checked={checked}
@@ -898,10 +1047,21 @@ export default function AdminActivities({
                               }));
                             }}
                           />
-                          <span><strong>{b.ten}</strong></span>
+                          <span className="adm-pick-copy">
+                            <strong>{b.ten}</strong>
+                            <small>{b.ma || 'Chi đoàn'}{b.siSo > 0 ? ` · ${b.siSo} đoàn viên` : ''}</small>
+                            {waitingForActivity && <small className="adm-makeup-priority-tag">Đã đăng ký bù — ưu tiên</small>}
+                            {assignedHere && <small className="adm-makeup-priority-tag">Đã xếp vào hoạt động này</small>}
+                            {request?.trangThai === 'da_xep_lich' && !assignedHere && (
+                              <small>Đang xếp: {request.hoatDongTen || 'hoạt động khác'}</small>
+                            )}
+                          </span>
                         </label>
                       );
                     })}
+                    {pickerBranches.length === 0 && (
+                      <div className="adm-picker-empty">Không có chi đoàn khớp từ khóa.</div>
+                    )}
                   </div>
                 </div>
               )}

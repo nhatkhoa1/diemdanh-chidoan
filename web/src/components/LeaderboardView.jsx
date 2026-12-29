@@ -5,10 +5,12 @@ import {
   IconRefresh,
   IconSearch,
   IconTrophy,
+  IconX,
 } from './Icons.jsx';
 
 function cellClass(status) {
   if (status === 'hop_le') return 'pos';
+  if (status === 'admin_ghi_nhan') return 'pos';
   if (status === 'da_bu' || status === 'duyet_bu' || status === 'di_bu_slot') return 'bu';
   if (status === 'vang' || status === 'tu_choi') return 'neg';
   if (status === 'cho_duyet') return 'wait';
@@ -19,14 +21,23 @@ function fmtScore(n) {
   return n > 0 ? `+${n}` : `${n}`;
 }
 
+function isoDate(year, month, day) {
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
 export default function LeaderboardView({
   token,
+  block,
   isAdmin = false,
   loai: controlledLoai,
   onLoaiChange,
   onToast,
   extraBelowSwitch = null,
 }) {
+  const vnNow = new Date(Date.now() + 7 * 60 * 60 * 1000);
+  const vnYear = vnNow.getUTCFullYear();
+  const vnMonth = vnNow.getUTCMonth() + 1;
+  const vnToday = isoDate(vnYear, vnMonth, vnNow.getUTCDate());
   const [innerLoai, setInnerLoai] = useState('chung');
   const loai = controlledLoai ?? innerLoai;
   const setLoai = next => {
@@ -39,14 +50,21 @@ export default function LeaderboardView({
   const [err, setErr] = useState('');
   const [query, setQuery] = useState('');
   const [exporting, setExporting] = useState(false);
-  const [expandedIds, setExpandedIds] = useState(() => new Set());
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportPeriod, setExportPeriod] = useState('year');
+  const [exportYear, setExportYear] = useState(String(vnYear));
+  const [exportQuarter, setExportQuarter] = useState(String(Math.ceil(vnMonth / 3)));
+  const [exportFrom, setExportFrom] = useState(`${vnYear}-01-01`);
+  const [exportTo, setExportTo] = useState(vnToday);
+  const [exportType, setExportType] = useState('chung');
+  const [exportErr, setExportErr] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
     setErr('');
     try {
       const r = await fetch(`/api/bxh?loai=${encodeURIComponent(loai)}`, {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${token}`, ...(block ? { 'X-Data-Block': block } : {}) },
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(data.loi || 'Không tải được bảng xếp hạng');
@@ -56,20 +74,58 @@ export default function LeaderboardView({
     } finally {
       setLoading(false);
     }
-  }, [token, loai]);
+  }, [token, loai, block]);
 
   useEffect(() => {
     load();
-    setExpandedIds(new Set());
   }, [load]);
 
-  async function handleExport() {
+  async function handleExport(event) {
+    event.preventDefault();
     if (!isAdmin) return;
     setExporting(true);
-    setErr('');
+    setExportErr('');
     try {
-      const r = await fetch(`/api/admin/export-excel?loai=${encodeURIComponent(loai)}`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const params = new URLSearchParams({ loai: exportType });
+      let periodLabel = 'tất cả thời gian';
+      if (exportPeriod === 'quarter' || exportPeriod === 'year') {
+        const year = Number(exportYear);
+        if (!Number.isInteger(year) || year < 2000 || year > vnYear) {
+          throw new Error(`Năm phải nằm trong khoảng 2000–${vnYear}.`);
+        }
+        let from;
+        let to;
+        if (exportPeriod === 'quarter') {
+          const quarter = Number(exportQuarter);
+          if (!Number.isInteger(quarter) || quarter < 1 || quarter > 4) {
+            throw new Error('Vui lòng chọn quý hợp lệ.');
+          }
+          const firstMonth = (quarter - 1) * 3 + 1;
+          const lastMonth = firstMonth + 2;
+          from = isoDate(year, firstMonth, 1);
+          to = isoDate(year, lastMonth, new Date(Date.UTC(year, lastMonth, 0)).getUTCDate());
+          periodLabel = `Quý ${quarter}/${year}`;
+        } else {
+          from = `${year}-01-01`;
+          to = `${year}-12-31`;
+          periodLabel = `Năm ${year}`;
+        }
+        params.set('from', from);
+        params.set('to', to);
+      } else if (exportPeriod === 'custom') {
+        if (!exportFrom || !exportTo) {
+          throw new Error('Vui lòng chọn ngày bắt đầu và ngày kết thúc.');
+        }
+        if (exportFrom > exportTo) {
+          throw new Error('Ngày bắt đầu không được sau ngày kết thúc.');
+        }
+        params.set('from', exportFrom);
+        params.set('to', exportTo);
+        periodLabel = `${exportFrom} đến ${exportTo}`;
+      }
+
+      const r = await fetch(`/api/admin/export-excel?${params}`, {
+        headers: { Authorization: `Bearer ${token}`, 'X-Data-Block': block },
       });
       if (!r.ok) {
         const d = await r.json().catch(() => ({}));
@@ -87,12 +143,26 @@ export default function LeaderboardView({
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      onToast?.(`Đã xuất file Excel BXH ${loai === 'chung' ? 'hoạt động chung' : 'hoạt động riêng'} (1 sheet)`);
+      const typeLabel = exportType === 'all'
+        ? 'tất cả bảng điểm'
+        : exportType === 'chung'
+        ? 'hoạt động chung'
+        : exportType === 'rieng'
+        ? 'hoạt động riêng'
+        : 'hoạt động đặc thù';
+      onToast?.(`Đã xuất thống kê ${typeLabel} • ${periodLabel}`);
+      setExportOpen(false);
     } catch (e) {
-      setErr(e.message);
+      setExportErr(e.message);
     } finally {
       setExporting(false);
     }
+  }
+
+  function openExport() {
+    setExportType(loai);
+    setExportErr('');
+    setExportOpen(true);
   }
 
   const filteredRows = useMemo(() => {
@@ -109,23 +179,11 @@ export default function LeaderboardView({
     return board.rows.find(r => r.chiDoanId === board.myChiDoanId) || null;
   }, [board]);
 
-  const toggleExpand = id => {
-    setExpandedIds(prev => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
-  function renderBranchCard(r, { forceExpanded = false, keyPrefix = '' } = {}) {
+  function renderBranchCard(r, { keyPrefix = '' } = {}) {
     const isMe = board.myChiDoanId != null && r.chiDoanId === board.myChiDoanId;
     const rankCls = r.hang === 1 ? 'r1' : r.hang === 2 ? 'r2' : r.hang === 3 ? 'r3' : '';
     const cardCls = `bxh-card ${r.canhCao ? 'warn' : isMe ? 'me' : ''}`;
     const acts = board.activities || [];
-    const isExpanded = forceExpanded || expandedIds.has(r.chiDoanId) || acts.length <= 4;
-    const shownActs = isExpanded ? acts : acts.slice(-2);
-    const hiddenCount = acts.length - shownActs.length;
 
     return (
       <div key={`${keyPrefix}${r.chiDoanId}`} className={cardCls}>
@@ -167,48 +225,13 @@ export default function LeaderboardView({
           </div>
         </div>
 
-        {acts.length > 0 && loai !== 'rieng' && (
-          <div className="bxh-card-acts">
-            {shownActs.map(a => {
-              const globalIdx = acts.findIndex(x => x.id === a.id);
-              const c = r.cells[a.id] || { status: 'khong_yc', label: '–' };
-              return (
-                <div key={a.id} className="bxh-card-act-row">
-                  <div className="bxh-card-act-name">
-                    <span className="bxh-act-idx">HĐ {globalIdx + 1}:</span> {a.ten}
-                    {c.note && <div className="bxh-act-note">{c.note}</div>}
-                  </div>
-                  <span className={`bxh-cell ${cellClass(c.status)}`}>{c.label}</span>
-                </div>
-              );
-            })}
-            {hiddenCount > 0 && !forceExpanded && (
-              <button
-                type="button"
-                className="bxh-more-btn"
-                onClick={() => toggleExpand(r.chiDoanId)}
-              >
-                Xem thêm {hiddenCount} hoạt động
-              </button>
-            )}
-            {acts.length > 4 && isExpanded && !forceExpanded && (
-              <button
-                type="button"
-                className="bxh-more-btn"
-                onClick={() => toggleExpand(r.chiDoanId)}
-              >
-                Thu gọn
-              </button>
-            )}
-          </div>
-        )}
       </div>
     );
   }
 
   return (
     <div className="stack">
-      {/* Switch 2 leaderboards */}
+      {/* Leaderboard types */}
       <div className="bxh-switch" role="tablist" aria-label="Chọn bảng xếp hạng">
         <button
           type="button"
@@ -227,6 +250,15 @@ export default function LeaderboardView({
           onClick={() => setLoai('rieng')}
         >
           <span>Hoạt động riêng</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={loai === 'dac_thu'}
+          className={`bxh-switch-btn ${loai === 'dac_thu' ? 'active' : ''}`}
+          onClick={() => setLoai('dac_thu')}
+        >
+          <span>Hoạt động đặc thù</span>
         </button>
       </div>
 
@@ -257,7 +289,7 @@ export default function LeaderboardView({
       {!isAdmin && myRow && !query.trim() && (
         <div>
           <div className="bxh-pin-label">Vị trí chi đoàn của bạn</div>
-          {renderBranchCard(myRow, { forceExpanded: true, keyPrefix: 'pin-' })}
+          {renderBranchCard(myRow, { keyPrefix: 'pin-' })}
         </div>
       )}
 
@@ -277,8 +309,8 @@ export default function LeaderboardView({
             <IconRefresh size={15} className={loading ? 'spin-once' : ''} />
           </button>
           {isAdmin && (
-            <button type="button" className="btn btn-primary btn-sm" onClick={handleExport} disabled={exporting || loading}>
-              {exporting ? <span className="spinner" /> : <IconDownload size={16} />}
+            <button type="button" className="btn btn-primary btn-sm" onClick={openExport} disabled={exporting || loading}>
+              <IconDownload size={16} />
               Xuất Excel
             </button>
           )}
@@ -328,7 +360,7 @@ export default function LeaderboardView({
                     <th className="bxh-col-name">Chi đoàn</th>
                     {board.activities.length === 0 ? (
                       <th className="bxh-col-act" style={{ color: 'var(--text-muted)', fontWeight: 500 }}>
-                        Chưa có hoạt động {loai === 'chung' ? 'chung' : 'riêng'}
+                        Chưa có hoạt động {loai === 'chung' ? 'chung' : loai === 'rieng' ? 'riêng' : 'đặc thù'}
                       </th>
                     ) : (
                       board.activities.map((a, idx) => (
@@ -406,6 +438,143 @@ export default function LeaderboardView({
         <p className="helper-note">
           Tài khoản chi đoàn chỉ có quyền xem bảng xếp hạng.
         </p>
+      )}
+
+      {exportOpen && (
+        <div className="adm-modal-backdrop" onClick={() => setExportOpen(false)}>
+          <div
+            className="adm-modal stack"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="export-stats-title"
+            onClick={event => event.stopPropagation()}
+          >
+            <div className="sheet-header">
+              <h3 id="export-stats-title" style={{ margin: 0, fontSize: 18 }}>
+                Xuất thống kê thi đua
+              </h3>
+              <button
+                type="button"
+                className="icon-btn dark"
+                onClick={() => setExportOpen(false)}
+                aria-label="Đóng"
+              >
+                <IconX size={18} />
+              </button>
+            </div>
+            <form className="stack" onSubmit={handleExport}>
+              <label className="field">
+                <span className="field-label">Kỳ thống kê</span>
+                <select
+                  className="input"
+                  value={exportPeriod}
+                  onChange={event => setExportPeriod(event.target.value)}
+                >
+                  <option value="quarter">Theo quý</option>
+                  <option value="year">Theo năm</option>
+                  <option value="custom">Tùy chọn khoảng ngày</option>
+                  <option value="all">Tất cả thời gian</option>
+                </select>
+              </label>
+
+              {(exportPeriod === 'quarter' || exportPeriod === 'year') && (
+                <div className="adm-form-grid cols-2">
+                  <label className="field">
+                    <span className="field-label">Năm</span>
+                    <input
+                      className="input"
+                      type="number"
+                      min="2000"
+                      max={vnYear}
+                      value={exportYear}
+                      onChange={event => setExportYear(event.target.value)}
+                      required
+                    />
+                  </label>
+                  {exportPeriod === 'quarter' && (
+                    <label className="field">
+                      <span className="field-label">Quý</span>
+                      <select
+                        className="input"
+                        value={exportQuarter}
+                        onChange={event => setExportQuarter(event.target.value)}
+                      >
+                        <option value="1">Quý 1 (Tháng 1–3)</option>
+                        <option value="2">Quý 2 (Tháng 4–6)</option>
+                        <option value="3">Quý 3 (Tháng 7–9)</option>
+                        <option value="4">Quý 4 (Tháng 10–12)</option>
+                      </select>
+                    </label>
+                  )}
+                </div>
+              )}
+
+              {exportPeriod === 'custom' && (
+                <div className="adm-form-grid cols-2">
+                  <label className="field">
+                    <span className="field-label">Từ ngày</span>
+                    <input
+                      className="input"
+                      type="date"
+                      value={exportFrom}
+                      onChange={event => setExportFrom(event.target.value)}
+                      required
+                    />
+                  </label>
+                  <label className="field">
+                    <span className="field-label">Đến ngày</span>
+                    <input
+                      className="input"
+                      type="date"
+                      value={exportTo}
+                      onChange={event => setExportTo(event.target.value)}
+                      required
+                    />
+                  </label>
+                </div>
+              )}
+
+              <label className="field">
+                <span className="field-label">Bảng xếp hạng</span>
+                <select
+                  className="input"
+                  value={exportType}
+                  onChange={event => setExportType(event.target.value)}
+                >
+                  <option value="chung">Hoạt động chung</option>
+                  <option value="rieng">Hoạt động riêng</option>
+                  <option value="dac_thu">Hoạt động đặc thù</option>
+                  <option value="all">Cả ba bảng</option>
+                </select>
+              </label>
+
+              <div className="alert alert-info" style={{ margin: 0 }}>
+                Báo cáo gồm trang tổng hợp theo chi đoàn và trang chi tiết từng hoạt động. Kỳ được tính theo ngày mở hoạt động.
+              </div>
+
+              {exportErr && (
+                <div className="alert alert-error" role="alert">
+                  <IconAlert size={18} /> <span>{exportErr}</span>
+                </div>
+              )}
+
+              <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => setExportOpen(false)}
+                  disabled={exporting}
+                >
+                  Hủy
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={exporting}>
+                  {exporting ? <span className="spinner" /> : <IconDownload size={16} />}
+                  {exporting ? 'Đang xuất…' : 'Tải file thống kê'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

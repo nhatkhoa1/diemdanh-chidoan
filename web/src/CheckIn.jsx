@@ -13,17 +13,17 @@ import {
   IconCamera,
   IconCheck,
   IconCheckCircle,
-  IconClock,
   IconMapPin,
   IconMinus,
   IconPlus,
   IconRefresh,
   IconShield,
   IconSwitchCam,
+  IconTrophy,
   IconUsers,
 } from './components/Icons.jsx';
 
-export default function CheckIn({ api, cd, hd, serverNowOffset = 0, onBack }) {
+export default function CheckIn({ api, cd, hd, serverNowOffset = 0, onBack, onLookup, token = null, ticket = null }) {
   const videoRef = useRef(null);
   const streamRef = useRef(null);
 
@@ -31,6 +31,9 @@ export default function CheckIn({ api, cd, hd, serverNowOffset = 0, onBack }) {
   const [pos, setPos] = useState(null);
   const [locLoading, setLocLoading] = useState(false);
   const [locErr, setLocErr] = useState('');
+  const [positionAddress, setPositionAddress] = useState('');
+  const [addressLoading, setAddressLoading] = useState(false);
+  const [addressErr, setAddressErr] = useState('');
 
   const [facing, setFacing] = useState('environment');
   const [camReady, setCamReady] = useState(false);
@@ -135,25 +138,59 @@ export default function CheckIn({ api, cd, hd, serverNowOffset = 0, onBack }) {
   }, [pos, hd.lat, hd.lng]);
 
   const outOfRange = distance != null && distance > hd.banKinh;
-  const soNum = Number(so);
-  const soValid = Number.isInteger(soNum) && soNum >= 1 && (!maxSo || soNum <= maxSo);
-  const pctAttend = cd.siSo > 0 && soValid ? Math.min(100, Math.round((soNum * 100) / cd.siSo)) : 0;
+  const soNum = so === '' ? null : Number(so);
+  const soValid = soNum === null || (Number.isInteger(soNum) && soNum >= 1 && (!maxSo || soNum <= maxSo));
+  const pctAttend = cd.siSo > 0 && soNum !== null && soValid
+    ? Math.min(100, Math.round((soNum * 100) / cd.siSo))
+    : 0;
+
+  async function lookupAddress(position) {
+    const url = ticket
+      ? `/api/diem-danh/cong-khai/${hd.id}/vi-tri`
+      : `/api/diem-danh/${hd.id}/vi-tri`;
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(!ticket && token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        lat: position.latitude,
+        lng: position.longitude,
+        ...(ticket ? { ticket } : {}),
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.loi || 'Không tra được địa chỉ vị trí');
+    return data.displayName;
+  }
 
   function locate() {
     setLocErr('');
+    setAddressErr('');
+    setPositionAddress('');
     if (!navigator.geolocation) {
       setLocErr('Trình duyệt không hỗ trợ định vị GPS.');
       return;
     }
     setLocLoading(true);
     navigator.geolocation.getCurrentPosition(
-      p => {
-        setPos({
+      async p => {
+        const nextPosition = {
           latitude: p.coords.latitude,
           longitude: p.coords.longitude,
           accuracy: p.coords.accuracy,
-        });
+        };
+        setPos(nextPosition);
         setLocLoading(false);
+        setAddressLoading(true);
+        try {
+          setPositionAddress(await lookupAddress(nextPosition));
+        } catch (error) {
+          setAddressErr(error.message);
+        } finally {
+          setAddressLoading(false);
+        }
       },
       err => {
         setLocLoading(false);
@@ -214,7 +251,7 @@ export default function CheckIn({ api, cd, hd, serverNowOffset = 0, onBack }) {
     form.append('lat', String(pos.latitude));
     form.append('lng', String(pos.longitude));
     form.append('doChinhXac', String(pos.accuracy || ''));
-    form.append('soCoMat', String(soNum));
+    if (soNum !== null) form.append('soCoMat', String(soNum));
     form.append('anh', photo.blob, 'diem-danh.jpg');
 
     try {
@@ -230,12 +267,12 @@ export default function CheckIn({ api, cd, hd, serverNowOffset = 0, onBack }) {
   const missing = [];
   if (!consent) missing.push('đồng ý chính sách');
   if (!pos) missing.push('vị trí GPS');
+  if (outOfRange) missing.push('đứng trong bán kính hoạt động');
   if (!photo) missing.push('ảnh chụp');
-  if (!soValid) missing.push('số đoàn viên');
+  if (!soValid) missing.push('số đoàn viên hợp lệ');
   const canSend = missing.length === 0 && !busy;
 
   if (result) {
-    const pending = result.trangThai === 'cho_duyet';
     return (
       <div className="app-shell">
         <header className="checkin-header">
@@ -251,19 +288,15 @@ export default function CheckIn({ api, cd, hd, serverNowOffset = 0, onBack }) {
         <main className="app-content no-nav">
           <div className="card">
             <div className="success-hero">
-              <div className={`success-circle ${pending ? 'pending' : ''}`}>
-                {pending ? <IconClock size={38} /> : <IconCheckCircle size={40} />}
+              <div className="success-circle">
+                <IconCheckCircle size={40} />
               </div>
-              <span className={`badge ${pending ? 'badge-warning' : 'badge-success'}`}>
-                {pending ? 'Đã gửi • Chờ duyệt' : 'Điểm danh hợp lệ'}
-              </span>
+              <span className="badge badge-success">Điểm danh hợp lệ</span>
               <h2 style={{ margin: '10px 0 4px', fontSize: 21, fontWeight: 800 }}>
-                {pending ? 'Đã ghi nhận, đang chờ duyệt' : 'Gửi điểm danh thành công!'}
+                Gửi điểm danh thành công!
               </h2>
               <p style={{ margin: 0, fontSize: 13.5, color: 'var(--text-secondary)' }}>
-                {pending
-                  ? 'Vị trí chụp ở ngoài bán kính cho phép nên BCH Đoàn sẽ kiểm tra và duyệt lượt này.'
-                  : 'Hệ thống đã lưu giờ máy chủ, ảnh chụp và vị trí của chi đoàn.'}
+                Hệ thống đã lưu giờ máy chủ, ảnh chụp và vị trí của chi đoàn.
               </p>
             </div>
 
@@ -280,13 +313,12 @@ export default function CheckIn({ api, cd, hd, serverNowOffset = 0, onBack }) {
                 <span>Giờ điểm danh (máy chủ)</span>
                 <strong style={{ color: 'var(--brand)' }}>{result.gio}</strong>
               </div>
-              <div className="receipt-row">
-                <span>Số đoàn viên có mặt</span>
-                <strong>
-                  {result.soCoMat}
-                  {cd.siSo > 0 ? ` / ${cd.siSo}` : ' người'}
-                </strong>
-              </div>
+              {result.soCoMat != null && (
+                <div className="receipt-row">
+                  <span>Số đoàn viên có mặt</span>
+                  <strong>{result.soCoMat}{cd.siSo > 0 ? ` / ${cd.siSo}` : ' người'}</strong>
+                </div>
+              )}
               {result.khoangCach != null && (
                 <div className="receipt-row">
                   <span>Khoảng cách tới điểm họp</span>
@@ -298,9 +330,14 @@ export default function CheckIn({ api, cd, hd, serverNowOffset = 0, onBack }) {
             </div>
           </div>
 
-          <button type="button" className="btn btn-primary" onClick={onBack}>
-            Về danh sách hoạt động
-          </button>
+          <div className="stack-sm">
+            <button type="button" className="btn btn-primary" onClick={onLookup}>
+              <IconTrophy size={18} /> Tra cứu điểm thi đua
+            </button>
+            <button type="button" className="btn btn-outline" onClick={onBack}>
+              Về danh sách hoạt động
+            </button>
+          </div>
         </main>
       </div>
     );
@@ -347,9 +384,9 @@ export default function CheckIn({ api, cd, hd, serverNowOffset = 0, onBack }) {
             <span className="step-num">{photo ? <IconCheck size={13} /> : '2'}</span>
             <span>Chụp ảnh</span>
           </div>
-          <div className={`step-item ${soValid ? 'done' : photo ? 'current' : ''}`}>
-            <span className="step-num">{soValid ? <IconCheck size={13} /> : '3'}</span>
-            <span>Số lượng</span>
+          <div className="step-item done">
+            <span className="step-num"><IconCheck size={13} /></span>
+            <span>Sĩ số tùy chọn</span>
           </div>
         </div>
 
@@ -358,11 +395,15 @@ export default function CheckIn({ api, cd, hd, serverNowOffset = 0, onBack }) {
           <input
             type="checkbox"
             checked={consent}
-            onChange={e => setConsent(e.target.checked)}
+            onChange={e => {
+              const accepted = e.target.checked;
+              setConsent(accepted);
+              if (accepted && !pos && !locLoading) locate();
+            }}
           />
           <span className="consent-text">
-            <strong>Đồng ý cung cấp ảnh và vị trí điểm danh</strong>
-            Chỉ chụp và lấy tọa độ tại thời điểm điểm danh để BCH Đoàn xác nhận; hệ thống không theo dõi vị trí liên tục.
+            <strong>Đồng ý cung cấp ảnh, vị trí và kiểm tra IP điểm danh</strong>
+            Hệ thống chỉ ghi nhận ảnh và tọa độ tại thời điểm điểm danh; IP được băm để phát hiện trùng trong cùng hoạt động, không lưu IP gốc.
           </span>
         </label>
 
@@ -389,13 +430,19 @@ export default function CheckIn({ api, cd, hd, serverNowOffset = 0, onBack }) {
               <span>{locErr}</span>
             </div>
           )}
+          {addressErr && (
+            <div className="alert alert-error" role="alert">
+              <IconAlert size={17} />
+              <span>Đã lấy được GPS nhưng chưa tra được địa chỉ: {addressErr}</span>
+            </div>
+          )}
 
           {pos ? (
             <div className={`gps-status-box ${outOfRange ? 'warn' : 'ok'}`}>
               <div className="gps-row">
                 <span>Trạng thái</span>
                 <span className={`badge ${outOfRange ? 'badge-warning' : 'badge-success'}`}>
-                  {outOfRange ? 'Ngoài bán kính • Sẽ chờ duyệt' : 'Vị trí hợp lệ'}
+                  {outOfRange ? 'Ngoài bán kính • Không thể điểm danh' : 'Vị trí hợp lệ'}
                 </span>
               </div>
               {distance != null && (
@@ -409,15 +456,15 @@ export default function CheckIn({ api, cd, hd, serverNowOffset = 0, onBack }) {
                 <strong className="gps-value">±{Math.round(pos.accuracy)} m</strong>
               </div>
               <div className="gps-row">
-                <span>Tọa độ</span>
-                <strong className="gps-value" style={{ fontSize: 12 }}>
-                  {pos.latitude.toFixed(5)}, {pos.longitude.toFixed(5)}
+                <span>Địa chỉ</span>
+                <strong className="gps-value gps-address-value">
+                  {addressLoading ? 'Đang xác định địa chỉ…' : positionAddress || 'Chưa tra được địa chỉ'}
                 </strong>
               </div>
             </div>
           ) : (
             <p style={{ margin: 0, fontSize: 13.5, color: 'var(--text-secondary)' }}>
-              Bật GPS trên điện thoại rồi bấm nút bên dưới để lấy tọa độ tại điểm hoạt động.
+              Sau khi đồng ý, trình duyệt tự lấy vị trí GPS của thiết bị. Không thể nhập tọa độ thủ công; nếu chưa lấy được, hãy bật GPS rồi thử lại.
             </p>
           )}
 
@@ -425,11 +472,11 @@ export default function CheckIn({ api, cd, hd, serverNowOffset = 0, onBack }) {
             type="button"
             className={pos ? 'btn btn-outline btn-sm' : 'btn btn-secondary'}
             onClick={locate}
-            disabled={locLoading}
+            disabled={locLoading || addressLoading}
             style={pos ? { width: '100%' } : undefined}
           >
             {locLoading ? <span className="spinner dark" /> : <IconMapPin size={18} />}
-            {locLoading ? 'Đang lấy tọa độ GPS…' : pos ? 'Lấy lại vị trí GPS' : 'Lấy vị trí hiện tại'}
+            {locLoading ? 'Đang lấy vị trí…' : addressLoading ? 'Đang xác định địa chỉ…' : pos ? 'Lấy lại vị trí hiện tại' : 'Lấy vị trí hiện tại'}
           </button>
         </section>
 
@@ -537,7 +584,7 @@ export default function CheckIn({ api, cd, hd, serverNowOffset = 0, onBack }) {
           <div className="section-head" style={{ marginBottom: 2 }}>
             <h2 className="section-title">
               <IconUsers size={18} style={{ color: 'var(--brand)' }} />
-              3. Số đoàn viên có mặt
+              3. Số đoàn viên có mặt (tùy chọn)
             </h2>
             {cd.siSo > 0 ? (
               <span className="chip chip-blue">Sĩ số {cd.siSo}</span>
@@ -565,7 +612,6 @@ export default function CheckIn({ api, cd, hd, serverNowOffset = 0, onBack }) {
               value={so}
               onChange={e => setSo(e.target.value)}
               aria-label="Số đoàn viên có mặt"
-              required
             />
             <button
               type="button"
@@ -578,7 +624,7 @@ export default function CheckIn({ api, cd, hd, serverNowOffset = 0, onBack }) {
             </button>
           </div>
 
-          {cd.siSo > 0 && (
+          {cd.siSo > 0 && soNum !== null && (
             <div>
               <div className="pw-meta">
                 <span>Tỷ lệ đoàn viên tham dự</span>

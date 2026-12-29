@@ -255,6 +255,7 @@ button:focus-visible, input:focus-visible {
   font-size: 13px;
   font-weight: 600;
   color: var(--text);
+  overflow-wrap: anywhere;
 }
 
 .input-wrap {
@@ -273,6 +274,8 @@ button:focus-visible, input:focus-visible {
 
 .input {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 48px;
   padding: 12px 14px;
   border-radius: 14px;
@@ -288,6 +291,12 @@ button:focus-visible, input:focus-visible {
 }
 .input.has-action {
   padding-right: 46px;
+}
+.attendance-branch-select {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
 }
 
 .input:focus {
@@ -685,6 +694,7 @@ button:focus-visible, input:focus-visible {
 }
 .chip-blue { background: var(--brand-soft); color: var(--brand); }
 .chip-purple { background: var(--purple-soft); color: var(--purple); }
+.chip-amber { background: #FEF3C7; color: #92400E; }
 .chip-slate { background: #EDF2F7; color: #3D5068; }
 
 .badge {
@@ -1020,6 +1030,11 @@ button:focus-visible, input:focus-visible {
 .gps-value {
   font-weight: 700;
   color: var(--text);
+}
+.gps-address-value {
+  max-width: 65%;
+  overflow-wrap: anywhere;
+  text-align: right;
 }
 
 /* Camera Viewfinder */
@@ -1823,53 +1838,6 @@ button:focus-visible, input:focus-visible {
 }
 .bxh-card.warn .bxh-card-score small {
   color: #991B1B;
-}
-.bxh-card-acts {
-  border-top: 1px dashed var(--border);
-  padding-top: 9px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-.bxh-card.warn .bxh-card-acts {
-  border-top-color: #FCA5A5;
-}
-.bxh-card-act-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-width: 0;
-}
-.bxh-card-act-name {
-  flex: 1;
-  min-width: 0;
-  font-size: 12.5px;
-  line-height: 1.35;
-  color: var(--text-secondary);
-  overflow-wrap: anywhere;
-}
-.bxh-card.warn .bxh-card-act-name {
-  color: #7F1D1D;
-}
-.bxh-act-idx {
-  font-weight: 700;
-  color: var(--brand);
-}
-.bxh-card.warn .bxh-act-idx {
-  color: #991B1B;
-}
-.bxh-act-note {
-  font-size: 11px;
-  color: var(--text-muted);
-  margin-top: 1px;
-}
-.bxh-more-btn {
-  align-self: flex-start;
-  font-size: 12.5px;
-  font-weight: 700;
-  color: var(--brand);
-  padding: 2px 0;
 }
 .bxh-admin-desktop-only {
   display: none;

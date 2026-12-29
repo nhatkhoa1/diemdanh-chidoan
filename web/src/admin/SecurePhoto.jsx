@@ -5,6 +5,7 @@ export default function SecurePhoto({
   diemDanhId,
   coAnh,
   token,
+  block,
   alt = 'Ảnh điểm danh',
   className = '',
   style,
@@ -26,7 +27,7 @@ export default function SecurePhoto({
     setErr(false);
 
     fetch(`/api/diem-danh/${diemDanhId}/anh`, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: `Bearer ${token}`, 'X-Data-Block': block },
     })
       .then(r => {
         if (!r.ok) throw new Error('load failed');
@@ -48,7 +49,7 @@ export default function SecurePhoto({
       alive = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [diemDanhId, coAnh, token]);
+  }, [diemDanhId, coAnh, token, block]);
 
   if (!coAnh) {
     return (

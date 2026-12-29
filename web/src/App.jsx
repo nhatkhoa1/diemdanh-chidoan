@@ -1,11 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import CheckIn from './CheckIn.jsx';
+import PublicAttendance from './PublicAttendance.jsx';
+import PublicHome from './PublicHome.jsx';
 import PasswordForm from './components/PasswordForm.jsx';
 import HistoryDetailSheet from './components/HistoryDetailSheet.jsx';
 import LeaderboardView from './components/LeaderboardView.jsx';
-import UserMakeupPanel from './components/UserMakeupPanel.jsx';
 
 const AdminApp = lazy(() => import('./admin/AdminApp.jsx'));
+import AdminBlockPicker from './admin/AdminBlockPicker.jsx';
 import {
   detectInAppBrowser,
   formatCountdown,
@@ -46,7 +48,6 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [tab, setTab] = useState('home');
   const [bxhLoai, setBxhLoai] = useState('chung');
-  const [makeupAutoId, setMakeupAutoId] = useState(null);
   const [activeHd, setActiveHd] = useState(null);
   const [detailItem, setDetailItem] = useState(null);
   const [pwSheetOpen, setPwSheetOpen] = useState(false);
@@ -56,6 +57,8 @@ export default function App() {
   const [showPass, setShowPass] = useState(false);
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginErr, setLoginErr] = useState('');
+  const [adminMode, setAdminMode] = useState(false);
+  const [adminBlock, setAdminBlock] = useState(null);
 
   const [typeFilter, setTypeFilter] = useState('all');
   const [histFilter, setHistFilter] = useState('all');
@@ -84,10 +87,12 @@ export default function App() {
     sessionStorage.removeItem('token');
     setToken(null);
     setToi(null);
+    setAdminBlock(null);
     setActiveHd(null);
     setDetailItem(null);
     setPwSheetOpen(false);
     setTab('home');
+    setAdminMode(false);
     setGlobalErr('');
     setLoginErr(message);
   }, []);
@@ -202,7 +207,35 @@ export default function App() {
     </>
   );
 
-  // 1. Login Screen
+  const checkInQuery = new URLSearchParams(window.location.search);
+  const publicActivityId = Number(checkInQuery.get('checkin'));
+  const publicTicket = checkInQuery.get('ticket') || '';
+  const showPublicLookup = checkInQuery.get('tra-cuu') === '1';
+
+  if (Number.isInteger(publicActivityId) && publicActivityId > 0 && publicTicket) {
+    return <PublicAttendance activityId={publicActivityId} ticket={publicTicket} />;
+  }
+
+  if (showPublicLookup) {
+    return (
+      <PublicHome
+        initialBlock={checkInQuery.get('khoi') || 'dan_cu'}
+        onAdminLogin={() => {
+          const url = new URL(window.location.href);
+          url.searchParams.delete('tra-cuu');
+          window.history.replaceState(null, '', url);
+          setAdminMode(true);
+        }}
+      />
+    );
+  }
+
+  // 1. Public score lookup and admin login
+  if (!token && !adminMode) {
+    return <PublicHome onAdminLogin={() => { setLoginErr(''); setAdminMode(true); }} />;
+  }
+
+  // 2. Administrator Login Screen
   if (!token) {
     return (
       <div className="app-shell">
@@ -225,8 +258,8 @@ export default function App() {
           <div className="login-card-wrap">
             <form className="card stack" onSubmit={handleLogin}>
               <div>
-                <h2 className="card-title">Đăng nhập</h2>
-                <p className="card-desc">Dùng tài khoản riêng do BCH Đoàn cấp cho chi đoàn của bạn.</p>
+                <h2 className="card-title">Đăng nhập quản trị</h2>
+                <p className="card-desc">Khu vực dành riêng cho Ban Chấp hành Đoàn.</p>
               </div>
 
               {loginErr && (
@@ -281,18 +314,17 @@ export default function App() {
                 {loginBusy && <span className="spinner" />}
                 {loginBusy ? 'Đang đăng nhập…' : 'Đăng nhập'}
               </button>
+              <button type="button" className="btn btn-outline" onClick={() => setAdminMode(false)}>
+                Quay lại tra cứu điểm
+              </button>
             </form>
 
             <div className="alert alert-info" style={{ marginTop: 14 }}>
               <IconShield size={18} />
               <span style={{ fontSize: 12.5 }}>
-                Ảnh và vị trí chỉ được thu thập khi bấm điểm danh nhằm xác nhận tham gia hoạt động (tuân thủ Luật Bảo vệ dữ liệu cá nhân).
+                Chi đoàn điểm danh bằng mã QR của hoạt động; tài khoản đăng nhập chỉ dành cho quản trị viên.
               </span>
             </div>
-
-            <p className="helper-note" style={{ marginTop: 'auto', paddingTop: 20 }}>
-              Quên mật khẩu? Liên hệ BCH Đoàn để được đặt lại.
-            </p>
           </div>
         </div>
       </div>
@@ -362,6 +394,14 @@ export default function App() {
 
   // 4. Admin Portal (lazy-loaded responsive desktop + mobile)
   if (toi?.admin) {
+    if (!adminBlock) {
+      return (
+        <AdminBlockPicker
+          onSelect={setAdminBlock}
+          onLogout={logout}
+        />
+      );
+    }
     return (
       <Suspense
         fallback={
@@ -374,6 +414,8 @@ export default function App() {
         <AdminApp
           token={token}
           userName={toi.tenDangNhap}
+          block={adminBlock}
+          onSwitchBlock={() => setAdminBlock(null)}
           onLogout={msg => logout(msg)}
         />
       </Suspense>
@@ -387,7 +429,9 @@ export default function App() {
         api={api}
         cd={toi}
         hd={activeHd}
+        token={token}
         serverNowOffset={serverOffset}
+        onLookup={() => window.location.assign(`/?tra-cuu=1&khoi=${encodeURIComponent(activeHd.khoi || 'dan_cu')}`)}
         onBack={() => {
           setActiveHd(null);
           loadToi({ silent: true });
@@ -493,6 +537,7 @@ export default function App() {
                     ['all', 'Tất cả'],
                     ['chung', 'Chung'],
                     ['rieng', 'Riêng'],
+                    ['dac_thu', 'Đặc thù'],
                     ['khac', 'Khác'],
                   ].map(([k, lbl]) => (
                     <button
@@ -536,18 +581,11 @@ export default function App() {
                         <div className="activity-card-top">
                           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                             <span className={`chip ${loaiMeta.cls}`}>{loaiMeta.full}</span>
-                            {h.diBuChoTen && <span className="chip chip-purple">Đi bù</span>}
                           </div>
                           <span className={`badge ${stMeta.cls}`}>{stMeta.label}</span>
                         </div>
 
                         <h4 className="activity-name">{h.ten}</h4>
-                        {h.diBuChoTen && (
-                          <div style={{ fontSize: 12.5, color: 'var(--purple)', fontWeight: 600 }}>
-                            Đang tham gia đi bù cho: {h.diBuChoTen}
-                          </div>
-                        )}
-
                         <div className="activity-meta-grid">
                           {h.diaChi && (
                             <span className="meta-item" style={{ width: '100%' }}>
@@ -641,17 +679,6 @@ export default function App() {
             loai={bxhLoai}
             onLoaiChange={setBxhLoai}
             onToast={showToast}
-            extraBelowSwitch={
-              bxhLoai === 'rieng' ? (
-                <UserMakeupPanel
-                  token={token}
-                  autoOpenGocId={makeupAutoId}
-                  onClearAutoOpen={() => setMakeupAutoId(null)}
-                  onChanged={() => loadToi({ silent: true })}
-                  onToast={showToast}
-                />
-              ) : null
-            }
           />
         )}
 
@@ -738,13 +765,6 @@ export default function App() {
                       <div className="activity-card-top">
                         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                           <span className={`chip ${loaiMeta.cls}`}>{loaiMeta.label}</span>
-                          {h.daBuHopLe && <span className="badge badge-success">Đã bù (+2)</span>}
-                          {!h.daBuHopLe && h.dkBuTrangThai === 'cho_duyet' && (
-                            <span className="badge badge-warning">Chờ duyệt bù</span>
-                          )}
-                          {!h.daBuHopLe && h.dkBuTrangThai === 'da_duyet' && (
-                            <span className="badge badge-primary">Đã duyệt bù</span>
-                          )}
                         </div>
                         <span className={`badge ${stMeta.cls}`}>{stMeta.label}</span>
                       </div>
@@ -899,12 +919,6 @@ export default function App() {
           onResubmit={it => {
             setDetailItem(null);
             setActiveHd(it);
-          }}
-          onRequestMakeup={it => {
-            setDetailItem(null);
-            setBxhLoai('rieng');
-            setMakeupAutoId(it.id);
-            setTab('bxh');
           }}
         />
       )}
