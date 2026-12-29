@@ -519,45 +519,58 @@ export default function AdminActivities({
               </div>
             </div>
 
-            {monitor?.alerts?.length > 0 && (
-              <div className="adm-panel" style={{ borderColor: '#FCA5A5', background: '#FEF2F2' }}>
-                <div className="adm-panel-head" style={{ marginBottom: 8 }}>
-                  <h3 className="adm-panel-title" style={{ color: '#991B1B' }}>
-                    <IconAlert size={18} />
-                    Cảnh báo điểm danh hộ ({monitor.alerts.length})
-                  </h3>
+            {monitor?.alerts?.length > 0 && (() => {
+              const hasDeviceAlert = monitor.alerts.some(a => a.loai === 'trung_thiet_bi');
+              return (
+                <div
+                  className="adm-panel"
+                  style={hasDeviceAlert
+                    ? { borderColor: '#FCA5A5', background: '#FEF2F2' }
+                    : { borderColor: '#FCD34D', background: '#FFFBEB' }}
+                >
+                  <div className="adm-panel-head" style={{ marginBottom: 8 }}>
+                    <h3 className="adm-panel-title" style={{ color: hasDeviceAlert ? '#991B1B' : '#92400E' }}>
+                      <IconAlert size={18} />
+                      {hasDeviceAlert ? 'Cảnh báo điểm danh hộ' : 'Lưu ý dùng chung mạng / hotspot'} ({monitor.alerts.length})
+                    </h3>
+                  </div>
+                  <div className="stack-sm">
+                    {monitor.alerts.map(alert => {
+                      const isDevice = alert.loai === 'trung_thiet_bi';
+                      return (
+                        <div
+                          key={alert.id}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 10,
+                            flexWrap: 'wrap',
+                            padding: '8px 12px',
+                            borderRadius: 10,
+                            background: '#fff',
+                            border: isDevice ? '1px solid #FECACA' : '1px solid #FDE68A',
+                          }}
+                        >
+                          <strong style={{ color: isDevice ? '#991B1B' : '#92400E', fontSize: 13.5 }}>
+                            {alert.message}
+                          </strong>
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                            <span className={`badge ${isDevice ? 'badge-danger' : 'badge-warning'}`}>
+                              {isDevice ? 'Đã chặn • Trùng thiết bị' : 'Cùng mạng / hotspot'}
+                            </span>
+                            {alert.soLan > 1 && (
+                              <span className="badge badge-warning">Thử {alert.soLan} lần</span>
+                            )}
+                            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{alert.updatedAt}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
-                <div className="stack-sm">
-                  {monitor.alerts.map(alert => (
-                    <div
-                      key={alert.id}
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: 10,
-                        flexWrap: 'wrap',
-                        padding: '8px 12px',
-                        borderRadius: 10,
-                        background: '#fff',
-                        border: '1px solid #FECACA',
-                      }}
-                    >
-                      <strong style={{ color: '#991B1B', fontSize: 13.5 }}>{alert.message}</strong>
-                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                        <span className="badge badge-danger">
-                          {alert.loai === 'trung_thiet_bi' ? 'Trùng thiết bị' : 'Trùng mạng IP'}
-                        </span>
-                        {alert.soLan > 1 && (
-                          <span className="badge badge-warning">Thử {alert.soLan} lần</span>
-                        )}
-                        <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{alert.updatedAt}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+              );
+            })()}
 
             <div className="adm-toolbar">
               <div className="chips-row">

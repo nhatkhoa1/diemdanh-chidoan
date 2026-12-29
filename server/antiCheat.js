@@ -82,7 +82,7 @@ export function formatProxyAttendanceMessage({
   reason = 'trung_thiet_bi',
 }) {
   if (reason === 'trung_ip') {
-    return `Chi đoàn ${sourceBranchName} điểm danh dùm Chi đoàn ${targetBranchName}. Địa chỉ mạng này đã được Chi đoàn ${sourceBranchName} dùng để điểm danh trong hoạt động này. Nếu đang dùng Wi-Fi chung, vui lòng liên hệ Ban Chấp hành.`;
+    return `Địa chỉ mạng này cũng được Chi đoàn ${sourceBranchName} dùng điểm danh trong hoạt động này (có thể do dùng chung Wi-Fi/hotspot 4G). Lượt điểm danh vẫn đã được ghi nhận và gửi lưu ý tới Ban Chấp hành.`;
   }
   return `Chi đoàn ${sourceBranchName} điểm danh dùm Chi đoàn ${targetBranchName}. Thiết bị này đã được Chi đoàn ${sourceBranchName} điểm danh trong hoạt động này nên không được phép điểm danh hộ.`;
 }

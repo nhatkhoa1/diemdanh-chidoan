@@ -275,13 +275,7 @@ app.get('/api/diem-danh/cong-khai/:id', async (req, res) => {
   const primaryDeviceToken = deviceTokens[0] || generateDeviceToken();
   setDeviceCookie(res, req, primaryDeviceToken);
   const deviceHashes = deviceTokens.map(token => hashDeviceToken(secret, id, token));
-  let lockedBranch = await findDeviceLockConflict(db, id, deviceHashes);
-  if (!lockedBranch) {
-    const clientIp = req.ip || req.socket?.remoteAddress;
-    if (clientIp) {
-      lockedBranch = await findIpLockConflict(db, id, hashActivityIp(secret, id, clientIp));
-    }
-  }
+  const lockedBranch = await findDeviceLockConflict(db, id, deviceHashes);
   res.json({
     ...activity,
     gioMoMs: Number(activity.gioMoMs),
@@ -316,18 +310,7 @@ app.post('/api/diem-danh/cong-khai/:id/canh-bao', async (req, res) => {
   const secret = getJwtSecret();
   const deviceTokens = extractDeviceTokens(req);
   const deviceHashes = deviceTokens.map(token => hashDeviceToken(secret, activityId, token));
-  let conflict = await findDeviceLockConflict(db, activityId, deviceHashes, targetBranchId);
-  if (!conflict) {
-    const clientIp = req.ip || req.socket?.remoteAddress;
-    if (clientIp) {
-      conflict = await findIpLockConflict(
-        db,
-        activityId,
-        hashActivityIp(secret, activityId, clientIp),
-        targetBranchId,
-      );
-    }
-  }
+  const conflict = await findDeviceLockConflict(db, activityId, deviceHashes, targetBranchId);
   if (!conflict) return res.json({ blocked: false });
 
   await recordCheatAlert(db, {
@@ -679,6 +662,8 @@ app.post('/api/diem-danh/cong-khai', upload.single('anh'), async (req, res) => {
   let attendanceId = null;
   let result = null;
   let pendingAlert = null;
+  let sharedIpAlert = null;
+  let ipWarning = null;
   let conflictMessage = null;
 
   try {
@@ -802,18 +787,17 @@ app.post('/api/diem-danh/cong-khai', upload.single('anh'), async (req, res) => {
       if (ipLock.affectedRows === 0) {
         const ipConflict = await findIpLockConflict(conn, activityId, ipHash, branchId);
         if (ipConflict) {
-          pendingAlert = {
+          sharedIpAlert = {
             activityId,
             sourceBranchId: ipConflict.chiDoanId,
             targetBranchId: branchId,
             reason: 'trung_ip',
           };
-          conflictMessage = formatProxyAttendanceMessage({
+          ipWarning = formatProxyAttendanceMessage({
             sourceBranchName: ipConflict.ten,
             targetBranchName: activity.chiDoanTen,
             reason: 'trung_ip',
           });
-          await conn.rollback();
         }
       }
     }
@@ -881,6 +865,7 @@ app.post('/api/diem-danh/cong-khai', upload.single('anh'), async (req, res) => {
         banKinh: activity.ban_kinh,
         tenHoatDong: activity.ten,
         deviceToken: primaryDeviceToken,
+        ...(ipWarning ? { ipWarning } : {}),
       };
       await conn.execute(
         `UPDATE dang_ky_bu_chi_doan
@@ -910,6 +895,9 @@ app.post('/api/diem-danh/cong-khai', upload.single('anh'), async (req, res) => {
     });
   }
 
+  if (sharedIpAlert) {
+    await recordCheatAlert(db, sharedIpAlert).catch(err => console.error('recordCheatAlert error:', err));
+  }
   setDeviceCookie(res, req, primaryDeviceToken);
   if (oldFileToDelete) await deletePhoto(oldFileToDelete);
   res.status(201).json(result);

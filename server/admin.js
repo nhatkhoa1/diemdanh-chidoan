@@ -961,7 +961,9 @@ export default function createAdminRouter({
     const alerts = alertRows.map(a => ({
       ...a,
       soLan: Number(a.soLan || 1),
-      message: `Chi đoàn ${a.nguonTen} điểm danh dùm Chi đoàn ${a.dichTen}`,
+      message: a.loai === 'trung_ip'
+        ? `Chi đoàn ${a.nguonTen} và Chi đoàn ${a.dichTen} dùng chung mạng / hotspot 4G`
+        : `Chi đoàn ${a.nguonTen} điểm danh dùm Chi đoàn ${a.dichTen}`,
     }));
 
     res.json({ activity: act, chiDoans, alerts });

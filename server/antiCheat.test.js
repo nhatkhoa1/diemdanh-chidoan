@@ -62,8 +62,9 @@ test('formatProxyAttendanceMessage explicitly names source and target branches',
     targetBranchName: 'Phường 2',
     reason: 'trung_ip',
   });
-  assert.match(ipMsg, /Chi đoàn Phường 1 điểm danh dùm Chi đoàn Phường 2/);
-  assert.match(ipMsg, /Địa chỉ mạng này/);
+  assert.match(ipMsg, /Chi đoàn Phường 1/);
+  assert.match(ipMsg, /vẫn đã được ghi nhận/);
+  assert.match(ipMsg, /Wi-Fi\/hotspot 4G/);
 });
 
 test('lock conflict helpers ignore same branch and report different branch', async () => {

@@ -300,6 +300,13 @@ export default function CheckIn({ api, cd, hd, serverNowOffset = 0, onBack, onLo
               </p>
             </div>
 
+            {result.ipWarning && (
+              <div className="alert alert-warning" role="status" style={{ marginBottom: 14 }}>
+                <IconAlert size={18} />
+                <span>{result.ipWarning}</span>
+              </div>
+            )}
+
             <div className="receipt-rows">
               <div className="receipt-row">
                 <span>Chi đoàn</span>
@@ -403,7 +410,7 @@ export default function CheckIn({ api, cd, hd, serverNowOffset = 0, onBack, onLo
           />
           <span className="consent-text">
             <strong>Đồng ý cung cấp ảnh, vị trí và kiểm tra chống điểm danh hộ</strong>
-            Hệ thống chỉ ghi nhận ảnh và tọa độ tại thời điểm điểm danh; mã thiết bị ngẫu nhiên và mã băm IP chỉ dùng để phát hiện điểm danh hộ trong cùng hoạt động, không lưu IP gốc.
+            Hệ thống chỉ ghi nhận ảnh và tọa độ tại thời điểm điểm danh; mã thiết bị ngẫu nhiên dùng để chặn 1 máy điểm danh nhiều chi đoàn, mã băm IP chỉ để ghi chú dùng chung mạng/hotspot cho Ban Chấp hành (không lưu IP gốc, không chặn Wi-Fi chung).
           </span>
         </label>
 

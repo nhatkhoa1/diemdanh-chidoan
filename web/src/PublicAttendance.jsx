@@ -21,10 +21,7 @@ function saveStoredDeviceId(token) {
   }
 }
 
-function buildFallbackProxyMessage(sourceName, targetName, reason) {
-  if (reason === 'trung_ip') {
-    return `Chi đoàn ${sourceName} điểm danh dùm Chi đoàn ${targetName}. Địa chỉ mạng này đã được Chi đoàn ${sourceName} dùng để điểm danh trong hoạt động này. Nếu đang dùng Wi-Fi chung, vui lòng liên hệ Ban Chấp hành.`;
-  }
+function buildFallbackProxyMessage(sourceName, targetName) {
   return `Chi đoàn ${sourceName} điểm danh dùm Chi đoàn ${targetName}. Thiết bị này đã được Chi đoàn ${sourceName} điểm danh trong hoạt động này nên không được phép điểm danh hộ.`;
 }
 
@@ -173,9 +170,7 @@ export default function PublicAttendance({ activityId, ticket }) {
                   <div className="alert alert-warning" role="status">
                     <IconAlert size={18} />
                     <span>
-                      {activity.lockedBranch.reason === 'trung_ip'
-                        ? `Địa chỉ mạng này đã được Chi đoàn ${activity.lockedBranch.ten} dùng điểm danh trong hoạt động này.`
-                        : `Thiết bị này đã điểm danh cho Chi đoàn ${activity.lockedBranch.ten} trong hoạt động này.`}
+                      Thiết bị này đã điểm danh cho Chi đoàn {activity.lockedBranch.ten} trong hoạt động này.
                     </span>
                   </div>
                 )}
@@ -188,7 +183,6 @@ export default function PublicAttendance({ activityId, ticket }) {
                       {proxyWarning || buildFallbackProxyMessage(
                         activity.lockedBranch.ten,
                         branch.ten,
-                        activity.lockedBranch.reason,
                       )}
                     </span>
                   </div>
@@ -197,7 +191,7 @@ export default function PublicAttendance({ activityId, ticket }) {
                 <div className="alert alert-info">
                   <IconAlert size={18} />
                   <span>
-                    Chọn đúng chi đoàn. Mỗi thiết bị/địa chỉ mạng chỉ được điểm danh cho một chi đoàn trong hoạt động này.
+                    Chọn đúng chi đoàn. Mỗi thiết bị chỉ được điểm danh cho một chi đoàn trong hoạt động này (nhiều máy dùng chung Wi-Fi/hotspot 4G vẫn điểm danh bình thường).
                   </span>
                 </div>
                 <label className="field">
