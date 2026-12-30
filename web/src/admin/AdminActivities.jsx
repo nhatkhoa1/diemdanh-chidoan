@@ -25,6 +25,12 @@ function toLocalInput(date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+function looksLikeDirectLocation(text) {
+  const s = String(text || '').trim();
+  if (/^-?\d{1,2}(?:\.\d+)?\s*[,;\s]\s*-?\d{1,3}(?:\.\d+)?$/.test(s)) return true;
+  return /google\.com\/maps|maps\.google\.|maps\.app\.goo\.gl|goo\.gl\/maps/i.test(s);
+}
+
 function defaultForm() {
   const now = new Date();
   const end = new Date(now.getTime() + 2 * 3600 * 1000);
@@ -73,9 +79,6 @@ export default function AdminActivities({
   const [geoCandidates, setGeoCandidates] = useState([]);
   const [geoMeta, setGeoMeta] = useState(null);
   const [showApproxCandidates, setShowApproxCandidates] = useState(false);
-  const [mapInputOpen, setMapInputOpen] = useState(false);
-  const [mapInputVal, setMapInputVal] = useState('');
-  const [mapParseBusy, setMapParseBusy] = useState(false);
 
   // Live Monitor
   const [monitor, setMonitor] = useState(null);
@@ -277,8 +280,6 @@ export default function AdminActivities({
     setGeoCandidates([]);
     setGeoMeta(null);
     setShowApproxCandidates(false);
-    setMapInputOpen(false);
-    setMapInputVal('');
     setFormOpen(true);
   }
 
@@ -301,8 +302,6 @@ export default function AdminActivities({
     setGeoCandidates([]);
     setGeoMeta(null);
     setShowApproxCandidates(false);
-    setMapInputOpen(false);
-    setMapInputVal('');
     setFormOpen(true);
   }
 
@@ -316,10 +315,10 @@ export default function AdminActivities({
     setGeoCandidates([]);
   }
 
-  async function lookupAddress() {
-    const q = form.diaChi.trim();
+  async function lookupAddress(overrideQuery) {
+    const q = String(overrideQuery ?? form.diaChi).trim();
     if (q.length < 3) {
-      setFormErr('Vui lòng nhập địa chỉ rõ hơn trước khi tìm trên bản đồ.');
+      setFormErr('Vui lòng nhập địa chỉ, tọa độ hoặc dán link Google Maps.');
       return;
     }
     setGeoBusy(true);
@@ -329,6 +328,24 @@ export default function AdminActivities({
     setShowApproxCandidates(false);
     try {
       const data = await api(`/api/admin/geocode?q=${encodeURIComponent(q)}`);
+      if (data.directPin) {
+        setGeoMeta({
+          hasHouseNumber: false,
+          fallbackUsed: false,
+          approxOnly: false,
+          source: data.source || 'coords',
+          providerNote: '',
+          count: 1,
+        });
+        setForm(f => ({
+          ...f,
+          diaChi: data.displayName || q,
+          lat: String(data.lat),
+          lng: String(data.lng),
+          pinLabel: data.displayName || q,
+        }));
+        return;
+      }
       const results = Array.isArray(data.results) ? data.results : [];
       const approxOnly = Boolean(data.hasHouseNumber && !results.some(item => item.exactHouseNumber));
       setGeoMeta({
@@ -344,43 +361,11 @@ export default function AdminActivities({
       } else {
         setForm(f => ({ ...f, lat: '', lng: '', pinLabel: '' }));
         setGeoCandidates(results);
-        if (approxOnly) setMapInputOpen(true);
       }
     } catch (e) {
       setFormErr(e.message);
     } finally {
       setGeoBusy(false);
-    }
-  }
-
-  async function applyMapInput() {
-    const value = mapInputVal.trim();
-    if (!value) return;
-    setMapParseBusy(true);
-    setFormErr('');
-    try {
-      const found = await api(`/api/admin/geocode/parse?value=${encodeURIComponent(value)}`);
-      setForm(f => ({
-        ...f,
-        diaChi: f.diaChi.trim() || found.displayName,
-        lat: String(found.lat),
-        lng: String(found.lng),
-        pinLabel: found.displayName,
-      }));
-      setGeoCandidates([]);
-      setGeoMeta({
-        hasHouseNumber: false,
-        fallbackUsed: false,
-        source: found.source || 'coords',
-        providerNote: '',
-        count: 1,
-      });
-      setMapInputVal('');
-      setMapInputOpen(false);
-    } catch (e) {
-      setFormErr(e.message);
-    } finally {
-      setMapParseBusy(false);
     }
   }
 
@@ -1241,42 +1226,66 @@ export default function AdminActivities({
               </div>
 
               <div className="card-flat" style={{ padding: 14 }}>
-                <label className="field">
-                  <span className="field-label">Địa chỉ / địa điểm tổ chức</span>
-                  <input
-                    className="input"
-                    type="text"
-                    placeholder="Ví dụ: 25 Lê Lợi, Huế hoặc Chợ Đông Ba"
-                    value={form.diaChi}
-                    onChange={e => {
-                      setGeoCandidates([]);
-                      setGeoMeta(null);
-                      setForm(f => ({
-                        ...f,
-                        diaChi: e.target.value,
-                        lat: '',
-                        lng: '',
-                        pinLabel: '',
-                      }));
-                    }}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        lookupAddress();
-                      }
-                    }}
-                  />
-                </label>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 6 }}>
+                  <label className="field-label" htmlFor="activity-location-input" style={{ margin: 0 }}>
+                    Địa điểm tổ chức / Link Google Maps / Tọa độ
+                  </label>
+                  <a
+                    href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                      form.diaChi.trim()
+                        ? (/huế|hue/i.test(form.diaChi) ? form.diaChi.trim() : `${form.diaChi.trim()}, Thành phố Huế`)
+                        : 'Phường Phú Xuân, Thành phố Huế',
+                    )}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ color: 'var(--brand)', fontSize: 12.5, fontWeight: 600, textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                  >
+                    <IconExternal size={13} /> Mở Google Maps
+                  </a>
+                </div>
+                <input
+                  id="activity-location-input"
+                  className="input"
+                  type="text"
+                  placeholder="Nhập địa chỉ, tọa độ (16.47, 107.58) hoặc dán link Google Maps"
+                  value={form.diaChi}
+                  onChange={e => {
+                    setGeoCandidates([]);
+                    setGeoMeta(null);
+                    setShowApproxCandidates(false);
+                    setForm(f => ({
+                      ...f,
+                      diaChi: e.target.value,
+                      lat: '',
+                      lng: '',
+                      pinLabel: '',
+                    }));
+                  }}
+                  onPaste={e => {
+                    const pasted = e.clipboardData?.getData('text')?.trim() || '';
+                    if (looksLikeDirectLocation(pasted)) {
+                      e.preventDefault();
+                      setForm(f => ({ ...f, diaChi: pasted, lat: '', lng: '', pinLabel: '' }));
+                      lookupAddress(pasted);
+                    }
+                  }}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      lookupAddress();
+                    }
+                  }}
+                />
 
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
                   <button
                     type="button"
                     className="adm-act-btn"
-                    onClick={lookupAddress}
+                    onClick={() => lookupAddress()}
                     disabled={geoBusy || !form.diaChi.trim()}
                   >
                     <IconSearch size={14} />
-                    {geoBusy ? 'Đang tìm…' : 'Tìm vị trí trên bản đồ'}
+                    {geoBusy ? 'Đang tìm…' : 'Tìm vị trí'}
                   </button>
                   <button
                     type="button"
@@ -1287,42 +1296,7 @@ export default function AdminActivities({
                     <IconCrosshair size={14} />
                     {locBusy ? 'Đang lấy…' : 'Dùng vị trí hiện tại'}
                   </button>
-                  <button
-                    type="button"
-                    className="adm-act-btn"
-                    onClick={() => setMapInputOpen(o => !o)}
-                  >
-                    <IconMapPin size={14} />
-                    {mapInputOpen ? 'Ẩn ô dán link' : 'Dán link Google Maps / tọa độ'}
-                  </button>
                 </div>
-
-                {mapInputOpen && (
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
-                    <input
-                      className="input"
-                      type="text"
-                      style={{ flex: '1 1 220px' }}
-                      placeholder="16.47244, 107.58864 hoặc link https://www.google.com/maps/..."
-                      value={mapInputVal}
-                      onChange={e => setMapInputVal(e.target.value)}
-                      onKeyDown={e => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          applyMapInput();
-                        }
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={applyMapInput}
-                      disabled={mapParseBusy || !mapInputVal.trim()}
-                    >
-                      {mapParseBusy ? 'Đang đọc…' : 'Áp dụng'}
-                    </button>
-                  </div>
-                )}
 
                 {geoCandidates.length > 0 && (() => {
                   const approxOnly = Boolean(geoMeta?.approxOnly);
@@ -1343,8 +1317,7 @@ export default function AdminActivities({
                           <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
                             <IconAlert size={16} style={{ flexShrink: 0, marginTop: 2 }} />
                             <span>
-                              <strong>{geoMeta?.source === 'google' ? 'Google Maps' : 'OpenStreetMap'} chưa tìm được đúng số nhà</strong> cho <strong>{form.diaChi}</strong> (chỉ có đoạn đường nên dễ lệch vị trí).
-                              {geoMeta?.source !== 'google' && ' Bạn có thể bật Google Maps Geocoding API (thêm GOOGLE_MAPS_API_KEY trên Vercel) hoặc mở Google Maps bên dưới để copy đúng link / tọa độ dán vào ô phía trên.'}
+                              <strong>{geoMeta?.source === 'google' ? 'Google Maps' : 'OpenStreetMap'} chưa tìm được đúng số nhà</strong> cho <strong>{form.diaChi}</strong> (chỉ có đoạn đường nên dễ lệch vị trí). Bạn hãy bấm <strong>Mở Google Maps tìm đúng số nhà</strong> bên dưới, copy link đầy đủ hoặc tọa độ rồi dán thẳng vào ô phía trên.
                             </span>
                           </div>
                           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -1496,7 +1469,7 @@ export default function AdminActivities({
                 })()}
 
                 <p className="helper-note" style={{ textAlign: 'left', marginTop: 8 }}>
-                  Khi nhập tay, hệ thống hiển thị nhiều kết quả phù hợp ở TP. Huế để bạn chọn đúng vị trí (không tự đoán bừa). Nếu hẻm/kiệt chưa có trên OpenStreetMap, hãy mở Google Maps, copy tọa độ hoặc link đầy đủ rồi bấm <strong>Dán link Google Maps / tọa độ</strong>.
+                  Chỉ cần 1 ô duy nhất: gõ tên địa điểm, hoặc dán thẳng tọa độ / link Google Maps đầy đủ — hệ thống tự nhận diện và ghim vị trí ngay. Phía người điểm danh chỉ dùng GPS trên điện thoại, không có ô nhập tay.
                 </p>
               </div>
 

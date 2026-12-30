@@ -471,7 +471,7 @@ export default function CheckIn({ api, cd, hd, serverNowOffset = 0, onBack, onLo
             </div>
           ) : (
             <p style={{ margin: 0, fontSize: 13.5, color: 'var(--text-secondary)' }}>
-              Sau khi đồng ý, trình duyệt tự lấy vị trí GPS của thiết bị. Không thể nhập tọa độ thủ công; nếu chưa lấy được, hãy bật GPS rồi thử lại.
+              Sau khi đồng ý, hệ thống chỉ lấy vị trí GPS trực tiếp từ điện thoại của bạn. Không cho phép nhập địa chỉ hay tọa độ thủ công.
             </p>
           )}
 

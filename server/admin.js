@@ -479,13 +479,55 @@ export default function createAdminRouter({
   // 3. Activities management + Address geocoding helper
   router.get('/geocode', async (req, res) => {
     const q = String(req.query.q ?? '').trim();
-    if (q.length < 3) return loi(res, 400, 'Vui lòng nhập địa chỉ rõ hơn (ít nhất 3 ký tự)');
+    if (q.length < 3) return loi(res, 400, 'Vui lòng nhập địa chỉ, tọa độ hoặc dán link Google Maps');
+
+    if (isShortMapUrl(q)) {
+      return loi(
+        res,
+        400,
+        'Đây là link rút gọn (maps.app.goo.gl). Vui lòng mở link đó rồi sao chép thanh địa chỉ đầy đủ, hoặc nhấn giữ điểm trên Google Maps để lấy tọa độ (ví dụ 16.47244, 107.58864).',
+      );
+    }
+
+    const directCoords = parseMapLocationInput(q);
+    if (directCoords) {
+      let displayName = '';
+      let source = 'coords';
+      try {
+        const found = await reverseGeocode(directCoords.lat, directCoords.lng);
+        displayName = found?.displayName || '';
+        if (found?.source) source = found.source;
+      } catch {
+        displayName = '';
+      }
+      const label = displayName || `${directCoords.lat.toFixed(6)}, ${directCoords.lng.toFixed(6)}`;
+      return res.json({
+        directPin: true,
+        query: q,
+        hasHouseNumber: false,
+        fallbackUsed: false,
+        source,
+        lat: directCoords.lat,
+        lng: directCoords.lng,
+        displayName: label,
+        results: [{
+          lat: directCoords.lat,
+          lng: directCoords.lng,
+          title: label,
+          displayName: label,
+          exactHouseNumber: true,
+          inHue: true,
+          source,
+        }],
+      });
+    }
+
     const data = await searchAddressCandidates(q);
     if (!data.results.length) {
       return loi(
         res,
         404,
-        'Chưa tìm thấy địa chỉ phù hợp. Hãy thử ghi rõ tên đường, bỏ số nhà, dán link Google Maps hoặc dùng vị trí hiện tại.',
+        'Chưa tìm thấy địa chỉ phù hợp. Bạn có thể bấm "Mở Google Maps", copy link đầy đủ hoặc tọa độ rồi dán thẳng vào ô này.',
       );
     }
     const first = data.results[0];
