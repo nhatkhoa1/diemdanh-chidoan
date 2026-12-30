@@ -72,6 +72,7 @@ export default function AdminActivities({
   const [geoBusy, setGeoBusy] = useState(false);
   const [geoCandidates, setGeoCandidates] = useState([]);
   const [geoMeta, setGeoMeta] = useState(null);
+  const [showApproxCandidates, setShowApproxCandidates] = useState(false);
   const [mapInputOpen, setMapInputOpen] = useState(false);
   const [mapInputVal, setMapInputVal] = useState('');
   const [mapParseBusy, setMapParseBusy] = useState(false);
@@ -275,6 +276,7 @@ export default function AdminActivities({
     setFormErr('');
     setGeoCandidates([]);
     setGeoMeta(null);
+    setShowApproxCandidates(false);
     setMapInputOpen(false);
     setMapInputVal('');
     setFormOpen(true);
@@ -298,6 +300,7 @@ export default function AdminActivities({
     setFormErr('');
     setGeoCandidates([]);
     setGeoMeta(null);
+    setShowApproxCandidates(false);
     setMapInputOpen(false);
     setMapInputVal('');
     setFormOpen(true);
@@ -323,21 +326,25 @@ export default function AdminActivities({
     setFormErr('');
     setGeoCandidates([]);
     setGeoMeta(null);
+    setShowApproxCandidates(false);
     try {
       const data = await api(`/api/admin/geocode?q=${encodeURIComponent(q)}`);
       const results = Array.isArray(data.results) ? data.results : [];
+      const approxOnly = Boolean(data.hasHouseNumber && !results.some(item => item.exactHouseNumber));
       setGeoMeta({
         hasHouseNumber: Boolean(data.hasHouseNumber),
         fallbackUsed: Boolean(data.fallbackUsed),
+        approxOnly,
         source: data.source || 'osm',
         providerNote: data.providerNote || '',
         count: results.length,
       });
-      if (results.length === 1 && results[0].inHue && (!data.hasHouseNumber || results[0].exactHouseNumber)) {
+      if (results.length === 1 && results[0].inHue && !approxOnly) {
         selectGeoCandidate(results[0]);
       } else {
         setForm(f => ({ ...f, lat: '', lng: '', pinLabel: '' }));
         setGeoCandidates(results);
+        if (approxOnly) setMapInputOpen(true);
       }
     } catch (e) {
       setFormErr(e.message);
@@ -1317,71 +1324,107 @@ export default function AdminActivities({
                   </div>
                 )}
 
-                {geoCandidates.length > 0 && (
-                  <div className="stack-sm" style={{ marginTop: 10 }}>
-                    {geoMeta?.providerNote && (
-                      <div className="alert alert-warning" style={{ padding: '8px 12px', fontSize: 12.5 }}>
-                        <IconAlert size={16} />
-                        <span>{geoMeta.providerNote}</span>
-                      </div>
-                    )}
-                    <div className="alert alert-info" style={{ padding: '8px 12px', fontSize: 12.5 }}>
-                      <IconAlert size={16} />
-                      <span>
-                        Tìm thấy <strong>{geoCandidates.length}</strong> vị trí
-                        {geoMeta?.source === 'google' ? ' (Google Maps)' : ' (OpenStreetMap)'}
-                        {' '}— hãy chọn đúng địa điểm tổ chức:
-                        {geoMeta?.fallbackUsed && ' (Chưa khớp số nhà chính xác, vui lòng kiểm tra kỹ hoặc dán link Google Maps.)'}
-                      </span>
+                {geoCandidates.length > 0 && (() => {
+                  const approxOnly = Boolean(geoMeta?.approxOnly);
+                  const googleSearchUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                    /huế|hue/i.test(form.diaChi) ? form.diaChi : `${form.diaChi}, Thành phố Huế`,
+                  )}`;
+                  const visibleList = approxOnly && !showApproxCandidates ? [] : geoCandidates;
+                  return (
+                    <div className="stack-sm" style={{ marginTop: 10 }}>
+                      {geoMeta?.providerNote && (
+                        <div className="alert alert-warning" style={{ padding: '8px 12px', fontSize: 12.5 }}>
+                          <IconAlert size={16} />
+                          <span>{geoMeta.providerNote}</span>
+                        </div>
+                      )}
+                      {approxOnly ? (
+                        <div className="alert alert-warning" style={{ padding: '10px 12px', fontSize: 12.5, flexDirection: 'column', alignItems: 'flex-start', gap: 8 }}>
+                          <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+                            <IconAlert size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                            <span>
+                              <strong>{geoMeta?.source === 'google' ? 'Google Maps' : 'OpenStreetMap'} chưa tìm được đúng số nhà</strong> cho <strong>{form.diaChi}</strong> (chỉ có đoạn đường nên dễ lệch vị trí).
+                              {geoMeta?.source !== 'google' && ' Bạn có thể bật Google Maps Geocoding API (thêm GOOGLE_MAPS_API_KEY trên Vercel) hoặc mở Google Maps bên dưới để copy đúng link / tọa độ dán vào ô phía trên.'}
+                            </span>
+                          </div>
+                          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                            <a
+                              href={googleSearchUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="adm-act-btn"
+                              style={{ textDecoration: 'none' }}
+                            >
+                              <IconExternal size={13} /> Mở Google Maps tìm đúng số nhà
+                            </a>
+                            <button
+                              type="button"
+                              className="adm-act-btn"
+                              onClick={() => setShowApproxCandidates(v => !v)}
+                            >
+                              {showApproxCandidates ? 'Ẩn gợi ý đoạn đường' : `Xem ${geoCandidates.length} đoạn đường gần đúng`}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="alert alert-info" style={{ padding: '8px 12px', fontSize: 12.5 }}>
+                          <IconAlert size={16} />
+                          <span>
+                            Tìm thấy <strong>{geoCandidates.length}</strong> vị trí
+                            {geoMeta?.source === 'google' ? ' (Google Maps)' : ' (OpenStreetMap)'}
+                            {' '}— hãy chọn đúng địa điểm tổ chức:
+                          </span>
+                        </div>
+                      )}
+                      {visibleList.map((c, idx) => (
+                        <div
+                          key={`${c.lat}-${c.lng}-${idx}`}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 10,
+                            flexWrap: 'wrap',
+                            padding: '9px 12px',
+                            borderRadius: 10,
+                            background: '#fff',
+                            border: '1px solid var(--border-strong)',
+                          }}
+                        >
+                          <div style={{ minWidth: 0, flex: '1 1 220px' }}>
+                            <div style={{ fontWeight: 700, fontSize: 13.5, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                              <span>{c.title}</span>
+                              {!c.inHue && <span className="badge badge-danger">Ngoài TP. Huế</span>}
+                              {geoMeta?.hasHouseNumber && !c.exactHouseNumber && (
+                                <span className="badge badge-warning">Gần đúng cấp đường</span>
+                              )}
+                            </div>
+                            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+                              {c.displayName}
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                            <a
+                              href={`https://www.google.com/maps?q=${encodeURIComponent(`${c.lat},${c.lng}`)}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              style={{ color: 'var(--brand)', fontSize: 12, fontWeight: 600, textDecoration: 'underline', whiteSpace: 'nowrap' }}
+                            >
+                              Xem Map
+                            </a>
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              onClick={() => selectGeoCandidate(c)}
+                            >
+                              Chọn
+                            </button>
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                    {geoCandidates.map((c, idx) => (
-                      <div
-                        key={`${c.lat}-${c.lng}-${idx}`}
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: 10,
-                          flexWrap: 'wrap',
-                          padding: '9px 12px',
-                          borderRadius: 10,
-                          background: '#fff',
-                          border: '1px solid var(--border-strong)',
-                        }}
-                      >
-                        <div style={{ minWidth: 0, flex: '1 1 220px' }}>
-                          <div style={{ fontWeight: 700, fontSize: 13.5, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                            <span>{c.title}</span>
-                            {!c.inHue && <span className="badge badge-danger">Ngoài TP. Huế</span>}
-                            {geoMeta?.hasHouseNumber && !c.exactHouseNumber && (
-                              <span className="badge badge-warning">Gần đúng cấp đường</span>
-                            )}
-                          </div>
-                          <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
-                            {c.displayName}
-                          </div>
-                        </div>
-                        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                          <a
-                            href={`https://www.google.com/maps?q=${encodeURIComponent(`${c.lat},${c.lng}`)}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            style={{ color: 'var(--brand)', fontSize: 12, fontWeight: 600, textDecoration: 'underline', whiteSpace: 'nowrap' }}
-                          >
-                            Xem Map
-                          </a>
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-sm"
-                            onClick={() => selectGeoCandidate(c)}
-                          >
-                            Chọn
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                  );
+                })()}
 
                 {form.lat && form.lng && (() => {
                   const latNum = Number(form.lat);

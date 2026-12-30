@@ -93,6 +93,26 @@ test('normalizeAndRankCandidates keeps Hue ward (county) and TDP (city_district)
   assert.equal(ranked[0].displayName, 'Bạch Đằng, Tổ dân phố An Mỹ, Phường Phú Xuân, Thành phố Huế');
 });
 
+test('normalizeAndRankCandidates deduplicates road segments with identical title and address', () => {
+  const ranked = normalizeAndRankCandidates([
+    {
+      lat: '16.46597',
+      lon: '107.56654',
+      name: 'Lê Duẩn',
+      display_name: 'Lê Duẩn, Tổ dân phố Phú Thạnh, Phường Phú Xuân, Thành phố Huế, Việt Nam',
+      address: { road: 'Lê Duẩn', city_district: 'Tổ dân phố Phú Thạnh', county: 'Phường Phú Xuân', state: 'Thành phố Huế' },
+    },
+    {
+      lat: '16.46620',
+      lon: '107.56680',
+      name: 'Lê Duẩn',
+      display_name: 'Lê Duẩn, Tổ dân phố Phú Thạnh, Phường Phú Xuân, Thành phố Huế, Việt Nam',
+      address: { road: 'Lê Duẩn', city_district: 'Tổ dân phố Phú Thạnh', county: 'Phường Phú Xuân', state: 'Thành phố Huế' },
+    },
+  ], '434 Lê Duẩn');
+  assert.equal(ranked.length, 1);
+});
+
 test('normalizeGoogleResults prioritizes Hue and ROOFTOP exact house matches', () => {
   const ranked = normalizeGoogleResults([
     {

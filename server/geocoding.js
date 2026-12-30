@@ -140,6 +140,7 @@ export function normalizeAndRankCandidates(rawItems, rawAddress) {
   const mentionsOtherWard = /\b(thuan hoa|vy da|an cuu|phu hoi|phu nhuan|xuan phu|thuy xuan|thuy bieu|huong so|phuong duc)\b/.test(normQuery);
 
   const seen = new Set();
+  const seenLabels = new Set();
   const scored = [];
 
   for (const item of rawItems || []) {
@@ -156,8 +157,7 @@ export function normalizeAndRankCandidates(rawItems, rawAddress) {
     const candidateHouse = String(addr.house_number || '').trim().toLowerCase();
     const exactHouseNumber = Boolean(
       houseNumber &&
-      candidateHouse &&
-      (candidateHouse === houseNumber || candidateHouse.startsWith(`${houseNumber}/`)),
+      (candidateHouse && (candidateHouse === houseNumber || candidateHouse.startsWith(`${houseNumber}/`))),
     );
     const centralHue = isInCentralHue(lat, lng);
     const inHueArea = isInHue(lat, lng);
@@ -171,12 +171,17 @@ export function normalizeAndRankCandidates(rawItems, rawAddress) {
     if (item.name && normQuery.includes(stripAccents(item.name))) score += 15;
     if (item.category === 'amenity' || item.category === 'building' || item.category === 'shop') score += 5;
 
+    const title = formatCandidateTitle(item);
+    const displayName = formatCandidateSubtitle(item);
+    const labelKey = `${stripAccents(title)}|${stripAccents(displayName)}`;
+
     scored.push({
       score,
+      labelKey,
       lat,
       lng,
-      title: formatCandidateTitle(item),
-      displayName: formatCandidateSubtitle(item),
+      title,
+      displayName,
       rawDisplayName: String(item.display_name || '').slice(0, 500),
       exactHouseNumber,
       inHue: inHueArea,
@@ -186,7 +191,15 @@ export function normalizeAndRankCandidates(rawItems, rawAddress) {
   }
 
   scored.sort((a, b) => b.score - a.score);
-  return scored.slice(0, 6).map(({ score: _score, ...rest }) => rest);
+  const deduped = [];
+  for (const row of scored) {
+    if (seenLabels.has(row.labelKey)) continue;
+    seenLabels.add(row.labelKey);
+    const { score: _score, labelKey: _labelKey, ...rest } = row;
+    deduped.push(rest);
+    if (deduped.length >= 6) break;
+  }
+  return deduped;
 }
 
 export function isGoogleGeocodingEnabled() {
