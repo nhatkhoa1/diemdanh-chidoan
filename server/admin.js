@@ -3,7 +3,14 @@ import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import * as XLSX from 'xlsx';
 import { computeLeaderboard, POINTS_BY_TYPE } from './ranking.js';
-import { parseMapLocationInput, isShortMapUrl, reverseGeocode, searchAddressCandidates } from './geocoding.js';
+import {
+  extractGoogleMapsPlaceLabel,
+  isShortMapUrl,
+  parseMapLocationInput,
+  resolveShortMapUrl,
+  reverseGeocode,
+  searchAddressCandidates,
+} from './geocoding.js';
 import { isOpenExpr, phaExpr, VN_NOW, vnDateString } from './time.js';
 import { isDataBlock } from './blocks.js';
 
@@ -476,48 +483,79 @@ export default function createAdminRouter({
     }
   });
 
-  // 3. Activities management + Address geocoding helper
-  router.get('/geocode', async (req, res) => {
-    const q = String(req.query.q ?? '').trim();
-    if (q.length < 3) return loi(res, 400, 'Vui lòng nhập địa chỉ, tọa độ hoặc dán link Google Maps');
+  async function resolveDirectLocationInput(rawInput) {
+    let targetInput = rawInput;
+    let placeLabel = '';
+    let isShort = false;
 
-    if (isShortMapUrl(q)) {
-      return loi(
-        res,
-        400,
-        'Đây là link rút gọn (maps.app.goo.gl). Vui lòng mở link đó rồi sao chép thanh địa chỉ đầy đủ, hoặc nhấn giữ điểm trên Google Maps để lấy tọa độ (ví dụ 16.47244, 107.58864).',
-      );
+    if (isShortMapUrl(rawInput)) {
+      isShort = true;
+      let resolved = null;
+      try {
+        resolved = await resolveShortMapUrl(rawInput);
+      } catch {
+        resolved = null;
+      }
+      if (!resolved?.coords) {
+        return {
+          error: 'Chưa giải mã được link rút gọn Google Maps này. Vui lòng thử mở link trên trình duyệt rồi dán link đầy đủ hoặc tọa độ (ví dụ 16.47244, 107.58864).',
+        };
+      }
+      targetInput = resolved.url;
+      placeLabel = resolved.placeLabel || '';
     }
 
-    const directCoords = parseMapLocationInput(q);
-    if (directCoords) {
-      let displayName = '';
-      let source = 'coords';
+    const coords = parseMapLocationInput(targetInput);
+    if (!coords) return null;
+
+    if (!placeLabel) placeLabel = extractGoogleMapsPlaceLabel(targetInput);
+    let displayName = placeLabel;
+    let source = isShort || /google\.com\/maps|maps\.google\./i.test(targetInput) ? 'google' : 'coords';
+
+    if (!displayName) {
       try {
-        const found = await reverseGeocode(directCoords.lat, directCoords.lng);
+        const found = await reverseGeocode(coords.lat, coords.lng);
         displayName = found?.displayName || '';
         if (found?.source) source = found.source;
       } catch {
         displayName = '';
       }
-      const label = displayName || `${directCoords.lat.toFixed(6)}, ${directCoords.lng.toFixed(6)}`;
+    }
+
+    const label = displayName || `${coords.lat.toFixed(6)}, ${coords.lng.toFixed(6)}`;
+    return {
+      lat: coords.lat,
+      lng: coords.lng,
+      displayName: label,
+      source,
+    };
+  }
+
+  // 3. Activities management + Address geocoding helper
+  router.get('/geocode', async (req, res) => {
+    const q = String(req.query.q ?? '').trim();
+    if (q.length < 3) return loi(res, 400, 'Vui lòng nhập địa chỉ, tọa độ hoặc dán link Google Maps');
+
+    const direct = await resolveDirectLocationInput(q);
+    if (direct?.error) return loi(res, 400, direct.error);
+    if (direct) {
       return res.json({
         directPin: true,
         query: q,
         hasHouseNumber: false,
         fallbackUsed: false,
-        source,
-        lat: directCoords.lat,
-        lng: directCoords.lng,
-        displayName: label,
+        source: direct.source,
+        lat: direct.lat,
+        lng: direct.lng,
+        displayName: direct.displayName,
         results: [{
-          lat: directCoords.lat,
-          lng: directCoords.lng,
-          title: label,
-          displayName: label,
+          lat: direct.lat,
+          lng: direct.lng,
+          title: direct.displayName,
+          displayName: direct.displayName,
           exactHouseNumber: true,
           inHue: true,
-          source,
+          source: direct.source,
         }],
       });
     }
@@ -527,7 +565,7 @@ export default function createAdminRouter({
       return loi(
         res,
         404,
-        'Chưa tìm thấy địa chỉ phù hợp. Bạn có thể bấm "Mở Google Maps", copy link đầy đủ hoặc tọa độ rồi dán thẳng vào ô này.',
+        'Chưa tìm thấy địa chỉ phù hợp. Bạn có thể bấm "Mở Google Maps", copy link (kể cả link chia sẻ maps.app.goo.gl) hoặc tọa độ rồi dán thẳng vào ô này.',
       );
     }
     const first = data.results[0];
@@ -541,36 +579,16 @@ export default function createAdminRouter({
 
   router.get('/geocode/parse', async (req, res) => {
     const raw = String(req.query.value ?? '').trim();
-    if (isShortMapUrl(raw)) {
+    const direct = await resolveDirectLocationInput(raw);
+    if (direct?.error) return loi(res, 400, direct.error);
+    if (!direct) {
       return loi(
         res,
         400,
-        'Đây là link rút gọn (maps.app.goo.gl). Vui lòng mở link đó trên trình duyệt rồi sao chép thanh địa chỉ đầy đủ, hoặc nhấn giữ điểm trên Google Maps để lấy tọa độ (ví dụ 16.47244, 107.58864).',
+        'Chưa đọc được tọa độ. Hãy dán tọa độ (ví dụ 16.47244, 107.58864) hoặc link Google Maps.',
       );
     }
-    const coords = parseMapLocationInput(raw);
-    if (!coords) {
-      return loi(
-        res,
-        400,
-        'Chưa đọc được tọa độ. Hãy dán tọa độ (ví dụ 16.47244, 107.58864) hoặc đường dẫn Google Maps đầy đủ.',
-      );
-    }
-    let displayName = '';
-    let source = 'coords';
-    try {
-      const found = await reverseGeocode(coords.lat, coords.lng);
-      displayName = found?.displayName || '';
-      if (found?.source) source = found.source;
-    } catch {
-      displayName = '';
-    }
-    res.json({
-      lat: coords.lat,
-      lng: coords.lng,
-      displayName: displayName || `${coords.lat.toFixed(6)}, ${coords.lng.toFixed(6)}`,
-      source,
-    });
+    res.json(direct);
   });
 
   router.get('/geocode/reverse', async (req, res) => {

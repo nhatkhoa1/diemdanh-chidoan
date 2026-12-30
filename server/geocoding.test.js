@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildGeocodeQueries,
+  extractGoogleMapsPlaceLabel,
   extractHouseNumber,
   isShortMapUrl,
   normalizeAndRankCandidates,
   normalizeGoogleResults,
   parseMapLocationInput,
   pickGoogleReverseAddress,
+  resolveShortMapUrl,
 } from './geocoding.js';
 
 test('extractHouseNumber parses Vietnamese house numbers cleanly', () => {
@@ -160,4 +162,30 @@ test('pickGoogleReverseAddress skips plus_code and prefers street_address', () =
     { types: ['street_address'], formatted_address: '12 Bạch Đằng, Phú Xuân, Thành phố Huế, Việt Nam' },
   ]);
   assert.equal(picked, '12 Bạch Đằng, Phú Xuân, Thành phố Huế');
+});
+
+test('extractGoogleMapsPlaceLabel extracts readable Vietnamese address and skips raw coords', () => {
+  const url = 'https://www.google.com/maps/place/348+L%C3%AA+Du%E1%BA%A9n,+Ph%C3%BA+Xu%C3%A2n,+Hu%E1%BA%BF,+Vi%E1%BB%87t+Nam/@16.4689777,107.5621431,781m/data=!3d16.4689726!4d107.564718';
+  assert.equal(extractGoogleMapsPlaceLabel(url), '348 Lê Duẩn, Phú Xuân, Huế');
+  assert.equal(extractGoogleMapsPlaceLabel('https://www.google.com/maps/place/16.4689,107.5647/@16.4689,107.5647'), '');
+});
+
+test('resolveShortMapUrl resolves Google Maps redirect and rejects untrusted hosts', async () => {
+  const fakeFetch = async () => ({
+    headers: new Map([
+      ['location', 'https://www.google.com/maps/place/348+L%C3%AA+Du%E1%BA%A9n,+Ph%C3%BA+Xu%C3%A2n,+Hu%E1%BA%BF,+Vi%E1%BB%87t+Nam/@16.4689777,107.5621431,781m/data=!3d16.4689726!4d107.564718'],
+    ]),
+    body: { cancel: async () => {} },
+  });
+  const ok = await resolveShortMapUrl('https://maps.app.goo.gl/7ZTwPTq3kGDPYiu4A', fakeFetch);
+  assert.deepEqual(ok.coords, { lat: 16.4689726, lng: 107.564718 });
+  assert.equal(ok.placeLabel, '348 Lê Duẩn, Phú Xuân, Huế');
+
+  const evilFetch = async () => ({
+    headers: new Map([['location', 'https://evil.example/maps/@16.46,107.56']]),
+    body: { cancel: async () => {} },
+  });
+  assert.equal(await resolveShortMapUrl('https://maps.app.goo.gl/evil', evilFetch), null);
+  assert.equal(await resolveShortMapUrl('http://maps.app.goo.gl/insecure', fakeFetch), null);
+  assert.equal(await resolveShortMapUrl('https://127.0.0.1/ssrf', fakeFetch), null);
 });

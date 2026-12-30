@@ -1469,7 +1469,7 @@ export default function AdminActivities({
                 })()}
 
                 <p className="helper-note" style={{ textAlign: 'left', marginTop: 8 }}>
-                  Chỉ cần 1 ô duy nhất: gõ tên địa điểm, hoặc dán thẳng tọa độ / link Google Maps đầy đủ — hệ thống tự nhận diện và ghim vị trí ngay. Phía người điểm danh chỉ dùng GPS trên điện thoại, không có ô nhập tay.
+                  Chỉ cần 1 ô duy nhất: gõ tên địa điểm, hoặc dán thẳng tọa độ / link chia sẻ Google Maps (kể cả link ngắn <code>maps.app.goo.gl</code>) — hệ thống tự giải mã và ghim đúng vị trí ngay. Phía người điểm danh chỉ dùng GPS trên điện thoại, không có ô nhập tay.
                 </p>
               </div>
 

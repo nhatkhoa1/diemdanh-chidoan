@@ -461,15 +461,110 @@ export async function searchAddressCandidates(rawAddress) {
   };
 }
 
+const ALLOWED_SHORT_MAP_HOSTS = new Set(['maps.app.goo.gl', 'goo.gl']);
+const ALLOWED_GOOGLE_MAP_HOSTS = new Set([
+  'maps.app.goo.gl',
+  'goo.gl',
+  'google.com',
+  'www.google.com',
+  'maps.google.com',
+  'www.google.com.vn',
+  'maps.google.com.vn',
+]);
+
 export function isShortMapUrl(rawInput) {
   const text = String(rawInput || '').trim();
   try {
     const url = new URL(text);
+    if (url.protocol !== 'https:' || url.username || url.password) return false;
     const host = url.hostname.toLowerCase();
     return host === 'maps.app.goo.gl' || (host === 'goo.gl' && url.pathname.startsWith('/maps'));
   } catch {
     return false;
   }
+}
+
+export function extractGoogleMapsPlaceLabel(rawInput) {
+  const text = String(rawInput || '').trim();
+  try {
+    const url = new URL(text);
+    const host = url.hostname.toLowerCase();
+    if (!ALLOWED_GOOGLE_MAP_HOSTS.has(host)) return '';
+    const match = url.pathname.match(/\/maps\/place\/([^/]+)/i);
+    if (!match) return '';
+    const decoded = decodeURIComponent(match[1].replace(/\+/g, ' ')).replace(/\s+/g, ' ').trim();
+    if (!decoded) return '';
+    // Skip raw coordinate labels like "16.4689, 107.5647" or "16°28'08.3\"N 107°33'53.0\"E"
+    if (/^-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?$/.test(decoded)) return '';
+    if (/\d+°\d+'/.test(decoded)) return '';
+    return cleanFormattedAddress(decoded).slice(0, 500);
+  } catch {
+    return '';
+  }
+}
+
+export async function resolveShortMapUrl(rawInput, fetchImpl = fetch) {
+  const initial = String(rawInput || '').trim();
+  if (!isShortMapUrl(initial)) return null;
+
+  let current = initial;
+  for (let hop = 0; hop < 4; hop += 1) {
+    let parsed;
+    try {
+      parsed = new URL(current);
+    } catch {
+      return null;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+    if (hop === 0 ? !ALLOWED_SHORT_MAP_HOSTS.has(host) : !ALLOWED_GOOGLE_MAP_HOSTS.has(host)) {
+      return null;
+    }
+    if (host === 'goo.gl' && !parsed.pathname.startsWith('/maps')) return null;
+
+    const response = await fetchImpl(parsed.toString(), {
+      method: 'GET',
+      redirect: 'manual',
+      headers: { 'User-Agent': 'DiemDanhDoanPhuXuan/1.0' },
+      signal: AbortSignal.timeout(5000),
+    });
+    const loc = response.headers?.get?.('location') || '';
+    try {
+      await response.body?.cancel?.();
+    } catch {
+      // ignore stream cancel errors
+    }
+    if (!loc) return null;
+
+    let nextUrl;
+    try {
+      nextUrl = new URL(loc, parsed);
+    } catch {
+      return null;
+    }
+    const nextHost = nextUrl.hostname.toLowerCase();
+    if (
+      nextUrl.protocol !== 'https:' ||
+      nextUrl.username ||
+      nextUrl.password ||
+      !ALLOWED_GOOGLE_MAP_HOSTS.has(nextHost)
+    ) {
+      return null;
+    }
+    if (nextHost === 'goo.gl' && !nextUrl.pathname.startsWith('/maps')) return null;
+
+    const nextStr = nextUrl.toString();
+    const coords = parseMapLocationInput(nextStr);
+    if (coords) {
+      return {
+        url: nextStr,
+        coords,
+        placeLabel: extractGoogleMapsPlaceLabel(nextStr),
+      };
+    }
+    current = nextStr;
+  }
+  return null;
 }
 
 export function parseMapLocationInput(rawInput) {
