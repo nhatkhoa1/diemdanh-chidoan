@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import * as XLSX from 'xlsx';
 import { computeLeaderboard, POINTS_BY_TYPE } from './ranking.js';
-import { reverseGeocode } from './geocoding.js';
+import { parseMapLocationInput, isShortMapUrl, reverseGeocode, searchAddressCandidates } from './geocoding.js';
 import { isOpenExpr, phaExpr, VN_NOW, vnDateString } from './time.js';
 import { isDataBlock } from './blocks.js';
 
@@ -83,32 +83,6 @@ async function branchIdsBelongToBlock(conn, ids, khoi) {
     [khoi, ...ids],
   );
   return rows.length === ids.length;
-}
-
-async function queryNominatim(q) {
-  const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=vn&q=${encodeURIComponent(q)}`;
-  const r = await fetch(url, {
-    headers: { 'User-Agent': 'DiemDanhDoanPhuXuan/1.0 (admin address lookup)' },
-    signal: AbortSignal.timeout(4500),
-  });
-  if (!r.ok) return null;
-  const arr = await r.json().catch(() => []);
-  const first = Array.isArray(arr) ? arr[0] : null;
-  if (!first) return null;
-  const lat = Number(first.lat);
-  const lng = Number(first.lon);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-  return { lat, lng, displayName: first.display_name || q };
-}
-
-async function geocodeAddress(rawAddress) {
-  const addr = String(rawAddress || '').trim();
-  if (!addr) return null;
-  const lower = addr.toLowerCase();
-  const scoped = /huế|hue/.test(lower)
-    ? addr
-    : `${addr}, Thành phố Huế, Việt Nam`;
-  return queryNominatim(scoped);
 }
 
 const TRANG_THAI_VN = {
@@ -506,15 +480,52 @@ export default function createAdminRouter({
   router.get('/geocode', async (req, res) => {
     const q = String(req.query.q ?? '').trim();
     if (q.length < 3) return loi(res, 400, 'Vui lòng nhập địa chỉ rõ hơn (ít nhất 3 ký tự)');
-    const found = await geocodeAddress(q);
-    if (!found) {
+    const data = await searchAddressCandidates(q);
+    if (!data.results.length) {
       return loi(
         res,
         404,
-        'Chưa tìm thấy địa chỉ trong Thành phố Huế. Hãy kiểm tra địa chỉ hoặc ghim vị trí hiện tại.',
+        'Chưa tìm thấy địa chỉ phù hợp. Hãy thử ghi rõ tên đường, bỏ số nhà, dán link Google Maps hoặc dùng vị trí hiện tại.',
       );
     }
-    res.json(found);
+    const first = data.results[0];
+    res.json({
+      ...data,
+      lat: first.lat,
+      lng: first.lng,
+      displayName: first.displayName,
+    });
+  });
+
+  router.get('/geocode/parse', async (req, res) => {
+    const raw = String(req.query.value ?? '').trim();
+    if (isShortMapUrl(raw)) {
+      return loi(
+        res,
+        400,
+        'Đây là link rút gọn (maps.app.goo.gl). Vui lòng mở link đó trên trình duyệt rồi sao chép thanh địa chỉ đầy đủ, hoặc nhấn giữ điểm trên Google Maps để lấy tọa độ (ví dụ 16.47244, 107.58864).',
+      );
+    }
+    const coords = parseMapLocationInput(raw);
+    if (!coords) {
+      return loi(
+        res,
+        400,
+        'Chưa đọc được tọa độ. Hãy dán tọa độ (ví dụ 16.47244, 107.58864) hoặc đường dẫn Google Maps đầy đủ.',
+      );
+    }
+    let displayName = '';
+    try {
+      const found = await reverseGeocode(coords.lat, coords.lng);
+      displayName = found?.displayName || '';
+    } catch {
+      displayName = '';
+    }
+    res.json({
+      lat: coords.lat,
+      lng: coords.lng,
+      displayName: displayName || `${coords.lat.toFixed(6)}, ${coords.lng.toFixed(6)}`,
+    });
   });
 
   router.get('/geocode/reverse', async (req, res) => {
@@ -653,17 +664,9 @@ export default function createAdminRouter({
     if (v.err) return loi(res, 400, v.err);
     const d = v.data;
 
-    let lat = d.lat;
-    let lng = d.lng;
-    let geocoded = lat != null && lng != null;
-    if (!geocoded && d.diaChi && req.body?.autoGeocode !== false) {
-      const found = await geocodeAddress(d.diaChi);
-      if (found) {
-        lat = found.lat;
-        lng = found.lng;
-        geocoded = true;
-      }
-    }
+    const lat = d.lat;
+    const lng = d.lng;
+    const geocoded = lat != null && lng != null;
 
     const conn = await db.getConnection();
     try {
@@ -720,17 +723,9 @@ export default function createAdminRouter({
     if (v.err) return loi(res, 400, v.err);
     const d = v.data;
 
-    let lat = d.lat;
-    let lng = d.lng;
-    let geocoded = lat != null && lng != null;
-    if (!geocoded && d.diaChi && req.body?.autoGeocode !== false) {
-      const found = await geocodeAddress(d.diaChi);
-      if (found) {
-        lat = found.lat;
-        lng = found.lng;
-        geocoded = true;
-      }
-    }
+    const lat = d.lat;
+    const lng = d.lng;
+    const geocoded = lat != null && lng != null;
 
     const conn = await db.getConnection();
     try {
@@ -967,6 +962,53 @@ export default function createAdminRouter({
     }));
 
     res.json({ activity: act, chiDoans, alerts });
+  });
+
+  router.delete('/hoat-dong/:id/canh-bao/:alertId', async (req, res) => {
+    const activityId = Number(req.params.id);
+    const alertId = Number(req.params.alertId);
+    if (!Number.isInteger(activityId) || activityId <= 0 || !Number.isInteger(alertId) || alertId <= 0) {
+      return loi(res, 400, 'Mã hoạt động hoặc cảnh báo không hợp lệ');
+    }
+    const [[activity]] = await db.execute(
+      'SELECT id FROM hoat_dong WHERE id=? AND khoi=?',
+      [activityId, req.khoi],
+    );
+    if (!activity) return loi(res, 404, 'Không tìm thấy hoạt động');
+    const [deleted] = await db.execute(
+      'DELETE FROM diem_danh_canh_bao WHERE id=? AND hoat_dong_id=?',
+      [alertId, activityId],
+    );
+    if (deleted.affectedRows === 0) return loi(res, 404, 'Không tìm thấy cảnh báo để xóa');
+    res.json({ ok: true });
+  });
+
+  router.delete('/hoat-dong/:id/canh-bao', async (req, res) => {
+    const activityId = Number(req.params.id);
+    if (!Number.isInteger(activityId) || activityId <= 0) {
+      return loi(res, 400, 'Mã hoạt động không hợp lệ');
+    }
+    const loai = req.query.loai ? String(req.query.loai) : null;
+    if (loai && !['trung_thiet_bi', 'trung_ip'].includes(loai)) {
+      return loi(res, 400, 'Loại cảnh báo không hợp lệ');
+    }
+    const [[activity]] = await db.execute(
+      'SELECT id FROM hoat_dong WHERE id=? AND khoi=?',
+      [activityId, req.khoi],
+    );
+    if (!activity) return loi(res, 404, 'Không tìm thấy hoạt động');
+    if (loai) {
+      await db.execute(
+        'DELETE FROM diem_danh_canh_bao WHERE hoat_dong_id=? AND loai=?',
+        [activityId, loai],
+      );
+    } else {
+      await db.execute(
+        'DELETE FROM diem_danh_canh_bao WHERE hoat_dong_id=?',
+        [activityId],
+      );
+    }
+    res.json({ ok: true });
   });
 
   router.delete('/hoat-dong/:id/chi-doan/:chiDoanId/diem-danh', async (req, res) => {

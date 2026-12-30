@@ -70,6 +70,11 @@ export default function AdminActivities({
   const [formErr, setFormErr] = useState('');
   const [locBusy, setLocBusy] = useState(false);
   const [geoBusy, setGeoBusy] = useState(false);
+  const [geoCandidates, setGeoCandidates] = useState([]);
+  const [geoMeta, setGeoMeta] = useState(null);
+  const [mapInputOpen, setMapInputOpen] = useState(false);
+  const [mapInputVal, setMapInputVal] = useState('');
+  const [mapParseBusy, setMapParseBusy] = useState(false);
 
   // Live Monitor
   const [monitor, setMonitor] = useState(null);
@@ -78,6 +83,9 @@ export default function AdminActivities({
   const [monQuery, setMonQuery] = useState('');
   const [makeupBusyId, setMakeupBusyId] = useState(null);
   const [makeupQueue, setMakeupQueue] = useState([]);
+  const [alertsExpanded, setAlertsExpanded] = useState(false);
+  const [alertsHidden, setAlertsHidden] = useState(false);
+  const [alertBusy, setAlertBusy] = useState(false);
 
   const [qrDialog, setQrDialog] = useState(null);
   const [qrBusy, setQrBusy] = useState(false);
@@ -193,11 +201,48 @@ export default function AdminActivities({
     }
   }
 
+  async function clearAllAlerts(loai = null) {
+    const label = loai === 'trung_thiet_bi'
+      ? 'tất cả cảnh báo trùng thiết bị'
+      : loai === 'trung_ip'
+      ? 'tất cả lưu ý dùng chung mạng / hotspot'
+      : 'tất cả cảnh báo';
+    if (!window.confirm(`Xóa ${label} của hoạt động này?`)) return;
+    setAlertBusy(true);
+    setErr('');
+    try {
+      const qs = loai ? `?loai=${encodeURIComponent(loai)}` : '';
+      await api(`/api/admin/hoat-dong/${monitorId}/canh-bao${qs}`, { method: 'DELETE' });
+      onToast(`Đã xóa ${label}`);
+      await loadMonitor(monitorId);
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setAlertBusy(false);
+    }
+  }
+
+  async function deleteSingleAlert(alertId) {
+    setAlertBusy(true);
+    setErr('');
+    try {
+      await api(`/api/admin/hoat-dong/${monitorId}/canh-bao/${alertId}`, { method: 'DELETE' });
+      onToast('Đã xóa cảnh báo');
+      await loadMonitor(monitorId);
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setAlertBusy(false);
+    }
+  }
+
   useEffect(() => {
     loadList();
   }, [loadList]);
 
   useEffect(() => {
+    setAlertsExpanded(false);
+    setAlertsHidden(false);
     if (monitorId) loadMonitor(monitorId);
     else setMonitor(null);
   }, [monitorId, loadMonitor]);
@@ -228,6 +273,10 @@ export default function AdminActivities({
     setForm(defaultForm());
     setBranchSearch('');
     setFormErr('');
+    setGeoCandidates([]);
+    setGeoMeta(null);
+    setMapInputOpen(false);
+    setMapInputVal('');
     setFormOpen(true);
   }
 
@@ -247,7 +296,21 @@ export default function AdminActivities({
     });
     setBranchSearch('');
     setFormErr('');
+    setGeoCandidates([]);
+    setGeoMeta(null);
+    setMapInputOpen(false);
+    setMapInputVal('');
     setFormOpen(true);
+  }
+
+  function selectGeoCandidate(candidate) {
+    setForm(f => ({
+      ...f,
+      lat: String(candidate.lat),
+      lng: String(candidate.lng),
+      pinLabel: candidate.displayName || candidate.title || f.diaChi,
+    }));
+    setGeoCandidates([]);
   }
 
   async function lookupAddress() {
@@ -258,18 +321,51 @@ export default function AdminActivities({
     }
     setGeoBusy(true);
     setFormErr('');
+    setGeoCandidates([]);
+    setGeoMeta(null);
     try {
-      const found = await api(`/api/admin/geocode?q=${encodeURIComponent(q)}`);
-      setForm(f => ({
-        ...f,
-        lat: String(found.lat),
-        lng: String(found.lng),
-        pinLabel: found.displayName || q,
-      }));
+      const data = await api(`/api/admin/geocode?q=${encodeURIComponent(q)}`);
+      const results = Array.isArray(data.results) ? data.results : [];
+      setGeoMeta({
+        hasHouseNumber: Boolean(data.hasHouseNumber),
+        fallbackUsed: Boolean(data.fallbackUsed),
+        count: results.length,
+      });
+      if (results.length === 1 && results[0].inHue && (!data.hasHouseNumber || results[0].exactHouseNumber)) {
+        selectGeoCandidate(results[0]);
+      } else {
+        setForm(f => ({ ...f, lat: '', lng: '', pinLabel: '' }));
+        setGeoCandidates(results);
+      }
     } catch (e) {
       setFormErr(e.message);
     } finally {
       setGeoBusy(false);
+    }
+  }
+
+  async function applyMapInput() {
+    const value = mapInputVal.trim();
+    if (!value) return;
+    setMapParseBusy(true);
+    setFormErr('');
+    try {
+      const found = await api(`/api/admin/geocode/parse?value=${encodeURIComponent(value)}`);
+      setForm(f => ({
+        ...f,
+        diaChi: f.diaChi.trim() || found.displayName,
+        lat: String(found.lat),
+        lng: String(found.lng),
+        pinLabel: found.displayName,
+      }));
+      setGeoCandidates([]);
+      setGeoMeta(null);
+      setMapInputVal('');
+      setMapInputOpen(false);
+    } catch (e) {
+      setFormErr(e.message);
+    } finally {
+      setMapParseBusy(false);
     }
   }
 
@@ -280,6 +376,8 @@ export default function AdminActivities({
     }
     setLocBusy(true);
     setFormErr('');
+    setGeoCandidates([]);
+    setGeoMeta(null);
     navigator.geolocation.getCurrentPosition(
       async p => {
         const lat = String(p.coords.latitude);
@@ -337,7 +435,7 @@ export default function AdminActivities({
           ? `Đã cập nhật (giữ lại ${keptCount} chi đoàn đã có dữ liệu hoặc đăng ký đi bù)`
           : 'Đã cập nhật hoạt động';
         if (payload.diaChi && !res.geocoded) {
-          msg += ' • Chưa định vị được địa chỉ trên bản đồ';
+          msg += ' • Chưa ghim vị trí bản đồ (chưa thể tạo QR)';
         }
         onToast(msg);
       } else {
@@ -346,7 +444,7 @@ export default function AdminActivities({
           ? `Đã tạo hoạt động chung (gán đủ ${branches.length} chi đoàn)`
           : 'Đã tạo hoạt động thành công';
         if (payload.diaChi && !res.geocoded) {
-          msg += ' • Chưa tự định vị được bản đồ';
+          msg += ' • Chưa ghim vị trí bản đồ (chưa thể tạo QR)';
         }
         onToast(msg);
       }
@@ -520,54 +618,183 @@ export default function AdminActivities({
             </div>
 
             {monitor?.alerts?.length > 0 && (() => {
-              const hasDeviceAlert = monitor.alerts.some(a => a.loai === 'trung_thiet_bi');
+              const deviceAlerts = monitor.alerts.filter(a => a.loai === 'trung_thiet_bi');
+              const ipAlerts = monitor.alerts.filter(a => a.loai === 'trung_ip');
+              const hasDeviceAlert = deviceAlerts.length > 0;
+              if (alertsHidden) return null;
               return (
                 <div
                   className="adm-panel"
-                  style={hasDeviceAlert
-                    ? { borderColor: '#FCA5A5', background: '#FEF2F2' }
-                    : { borderColor: '#FCD34D', background: '#FFFBEB' }}
+                  style={{
+                    padding: alertsExpanded ? 14 : '10px 14px',
+                    borderColor: hasDeviceAlert ? '#FCA5A5' : '#FCD34D',
+                    background: hasDeviceAlert ? '#FEF2F2' : '#FFFBEB',
+                  }}
                 >
-                  <div className="adm-panel-head" style={{ marginBottom: 8 }}>
-                    <h3 className="adm-panel-title" style={{ color: hasDeviceAlert ? '#991B1B' : '#92400E' }}>
-                      <IconAlert size={18} />
-                      {hasDeviceAlert ? 'Cảnh báo điểm danh hộ' : 'Lưu ý dùng chung mạng / hotspot'} ({monitor.alerts.length})
-                    </h3>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 10,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
+                      <IconAlert size={17} style={{ color: hasDeviceAlert ? '#991B1B' : '#92400E', flexShrink: 0 }} />
+                      <strong style={{ color: hasDeviceAlert ? '#991B1B' : '#92400E', fontSize: 13.5 }}>
+                        {hasDeviceAlert ? 'Cảnh báo điểm danh hộ' : 'Lưu ý dùng chung mạng / hotspot'}
+                      </strong>
+                      {deviceAlerts.length > 0 && (
+                        <span className="badge badge-danger">{deviceAlerts.length} trùng thiết bị</span>
+                      )}
+                      {ipAlerts.length > 0 && (
+                        <span className="badge badge-warning">{ipAlerts.length} cùng mạng / hotspot</span>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="adm-act-btn"
+                        onClick={() => setAlertsExpanded(v => !v)}
+                      >
+                        {alertsExpanded ? 'Thu gọn' : 'Xem chi tiết'}
+                      </button>
+                      <button
+                        type="button"
+                        className="adm-act-btn danger"
+                        onClick={() => clearAllAlerts(null)}
+                        disabled={alertBusy}
+                        title="Xóa toàn bộ cảnh báo của hoạt động này"
+                      >
+                        <IconTrash size={13} /> Xóa hết
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn dark"
+                        style={{ width: 30, height: 30 }}
+                        onClick={() => setAlertsHidden(true)}
+                        aria-label="Ẩn thông báo cảnh báo"
+                        title="Tạm ẩn thông báo"
+                      >
+                        <IconX size={16} />
+                      </button>
+                    </div>
                   </div>
-                  <div className="stack-sm">
-                    {monitor.alerts.map(alert => {
-                      const isDevice = alert.loai === 'trung_thiet_bi';
-                      return (
-                        <div
-                          key={alert.id}
-                          style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            gap: 10,
-                            flexWrap: 'wrap',
-                            padding: '8px 12px',
-                            borderRadius: 10,
-                            background: '#fff',
-                            border: isDevice ? '1px solid #FECACA' : '1px solid #FDE68A',
-                          }}
-                        >
-                          <strong style={{ color: isDevice ? '#991B1B' : '#92400E', fontSize: 13.5 }}>
-                            {alert.message}
-                          </strong>
-                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                            <span className={`badge ${isDevice ? 'badge-danger' : 'badge-warning'}`}>
-                              {isDevice ? 'Đã chặn • Trùng thiết bị' : 'Cùng mạng / hotspot'}
+
+                  {alertsExpanded && (
+                    <div className="stack-sm" style={{ marginTop: 12 }}>
+                      {deviceAlerts.length > 0 && (
+                        <div className="stack-sm">
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: 12.5, fontWeight: 700, color: '#991B1B' }}>
+                              Trùng thiết bị — Đã chặn ({deviceAlerts.length})
                             </span>
-                            {alert.soLan > 1 && (
-                              <span className="badge badge-warning">Thử {alert.soLan} lần</span>
+                            {ipAlerts.length > 0 && (
+                              <button
+                                type="button"
+                                className="adm-act-btn danger"
+                                onClick={() => clearAllAlerts('trung_thiet_bi')}
+                                disabled={alertBusy}
+                              >
+                                Xóa nhóm này
+                              </button>
                             )}
-                            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{alert.updatedAt}</span>
                           </div>
+                          {deviceAlerts.map(alert => (
+                            <div
+                              key={alert.id}
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: 10,
+                                flexWrap: 'wrap',
+                                padding: '8px 12px',
+                                borderRadius: 10,
+                                background: '#fff',
+                                border: '1px solid #FECACA',
+                              }}
+                            >
+                              <strong style={{ color: '#991B1B', fontSize: 13 }}>{alert.message}</strong>
+                              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                                {alert.soLan > 1 && (
+                                  <span className="badge badge-warning">Thử {alert.soLan} lần</span>
+                                )}
+                                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{alert.updatedAt}</span>
+                                <button
+                                  type="button"
+                                  className="icon-btn dark"
+                                  style={{ width: 26, height: 26 }}
+                                  onClick={() => deleteSingleAlert(alert.id)}
+                                  disabled={alertBusy}
+                                  aria-label="Xóa cảnh báo này"
+                                  title="Xóa cảnh báo này"
+                                >
+                                  <IconX size={14} />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
                         </div>
-                      );
-                    })}
-                  </div>
+                      )}
+
+                      {ipAlerts.length > 0 && (
+                        <div className="stack-sm">
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: 12.5, fontWeight: 700, color: '#92400E' }}>
+                              Cùng mạng / hotspot 4G ({ipAlerts.length})
+                            </span>
+                            {deviceAlerts.length > 0 && (
+                              <button
+                                type="button"
+                                className="adm-act-btn"
+                                onClick={() => clearAllAlerts('trung_ip')}
+                                disabled={alertBusy}
+                              >
+                                Xóa nhóm này
+                              </button>
+                            )}
+                          </div>
+                          {ipAlerts.map(alert => (
+                            <div
+                              key={alert.id}
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: 10,
+                                flexWrap: 'wrap',
+                                padding: '8px 12px',
+                                borderRadius: 10,
+                                background: '#fff',
+                                border: '1px solid #FDE68A',
+                              }}
+                            >
+                              <strong style={{ color: '#92400E', fontSize: 13 }}>{alert.message}</strong>
+                              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                                {alert.soLan > 1 && (
+                                  <span className="badge badge-warning">Thử {alert.soLan} lần</span>
+                                )}
+                                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{alert.updatedAt}</span>
+                                <button
+                                  type="button"
+                                  className="icon-btn dark"
+                                  style={{ width: 26, height: 26 }}
+                                  onClick={() => deleteSingleAlert(alert.id)}
+                                  disabled={alertBusy}
+                                  aria-label="Xóa lưu ý này"
+                                  title="Xóa lưu ý này"
+                                >
+                                  <IconX size={14} />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })()}
@@ -589,6 +816,17 @@ export default function AdminActivities({
                     {lbl}
                   </button>
                 ))}
+                {alertsHidden && monitor?.alerts?.length > 0 && (
+                  <button
+                    type="button"
+                    className="filter-chip"
+                    style={{ borderColor: '#FCA5A5', color: '#991B1B', background: '#FEF2F2' }}
+                    onClick={() => setAlertsHidden(false)}
+                  >
+                    <IconAlert size={13} style={{ verticalAlign: '-2px', marginRight: 4 }} />
+                    Cảnh báo ({monitor.alerts.length})
+                  </button>
+                )}
               </div>
               <div className="adm-search-wrap">
                 <IconSearch size={16} />
@@ -993,14 +1231,25 @@ export default function AdminActivities({
                   <input
                     className="input"
                     type="text"
+                    placeholder="Ví dụ: 25 Lê Lợi, Huế hoặc Chợ Đông Ba"
                     value={form.diaChi}
-                    onChange={e => setForm(f => ({
-                      ...f,
-                      diaChi: e.target.value,
-                      lat: '',
-                      lng: '',
-                      pinLabel: '',
-                    }))}
+                    onChange={e => {
+                      setGeoCandidates([]);
+                      setGeoMeta(null);
+                      setForm(f => ({
+                        ...f,
+                        diaChi: e.target.value,
+                        lat: '',
+                        lng: '',
+                        pinLabel: '',
+                      }));
+                    }}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        lookupAddress();
+                      }
+                    }}
                   />
                 </label>
 
@@ -1023,35 +1272,161 @@ export default function AdminActivities({
                     <IconCrosshair size={14} />
                     {locBusy ? 'Đang lấy…' : 'Dùng vị trí hiện tại'}
                   </button>
+                  <button
+                    type="button"
+                    className="adm-act-btn"
+                    onClick={() => setMapInputOpen(o => !o)}
+                  >
+                    <IconMapPin size={14} />
+                    {mapInputOpen ? 'Ẩn ô dán link' : 'Dán link Google Maps / tọa độ'}
+                  </button>
                 </div>
 
-                {form.lat && form.lng && (
-                  <div className="alert alert-success" style={{ marginTop: 10, padding: '9px 12px', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: 12.5 }}>
-                      <strong>Đã ghim vị trí bản đồ:</strong> {form.pinLabel || form.diaChi || 'Vị trí đã chọn'}
-                    </span>
-                    <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-                      <a
-                        href={`https://www.google.com/maps?q=${encodeURIComponent(`${form.lat},${form.lng}`)}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        style={{ color: '#0B6B3B', fontSize: 12.5, fontWeight: 700, textDecoration: 'underline' }}
-                      >
-                        Xem bản đồ
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() => setForm(f => ({ ...f, lat: '', lng: '', pinLabel: '' }))}
-                        style={{ color: 'var(--text-secondary)', fontSize: 12.5, fontWeight: 600 }}
-                      >
-                        Bỏ ghim
-                      </button>
-                    </div>
+                {mapInputOpen && (
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
+                    <input
+                      className="input"
+                      type="text"
+                      style={{ flex: '1 1 220px' }}
+                      placeholder="16.47244, 107.58864 hoặc link https://www.google.com/maps/..."
+                      value={mapInputVal}
+                      onChange={e => setMapInputVal(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          applyMapInput();
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={applyMapInput}
+                      disabled={mapParseBusy || !mapInputVal.trim()}
+                    >
+                      {mapParseBusy ? 'Đang đọc…' : 'Áp dụng'}
+                    </button>
                   </div>
                 )}
 
+                {geoCandidates.length > 0 && (
+                  <div className="stack-sm" style={{ marginTop: 10 }}>
+                    <div className="alert alert-info" style={{ padding: '8px 12px', fontSize: 12.5 }}>
+                      <IconAlert size={16} />
+                      <span>
+                        Tìm thấy <strong>{geoCandidates.length}</strong> vị trí — hãy chọn đúng địa điểm tổ chức:
+                        {geoMeta?.fallbackUsed && ' (Bản đồ chưa có số nhà chính xác, vui lòng kiểm tra kỹ hoặc dán link Google Maps.)'}
+                      </span>
+                    </div>
+                    {geoCandidates.map((c, idx) => (
+                      <div
+                        key={`${c.lat}-${c.lng}-${idx}`}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 10,
+                          flexWrap: 'wrap',
+                          padding: '9px 12px',
+                          borderRadius: 10,
+                          background: '#fff',
+                          border: '1px solid var(--border-strong)',
+                        }}
+                      >
+                        <div style={{ minWidth: 0, flex: '1 1 220px' }}>
+                          <div style={{ fontWeight: 700, fontSize: 13.5, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                            <span>{c.title}</span>
+                            {!c.inHue && <span className="badge badge-danger">Ngoài TP. Huế</span>}
+                            {geoMeta?.hasHouseNumber && !c.exactHouseNumber && (
+                              <span className="badge badge-warning">Gần đúng cấp đường</span>
+                            )}
+                          </div>
+                          <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+                            {c.displayName}
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                          <a
+                            href={`https://www.google.com/maps?q=${encodeURIComponent(`${c.lat},${c.lng}`)}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{ color: 'var(--brand)', fontSize: 12, fontWeight: 600, textDecoration: 'underline', whiteSpace: 'nowrap' }}
+                          >
+                            Xem Map
+                          </a>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            onClick={() => selectGeoCandidate(c)}
+                          >
+                            Chọn
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {form.lat && form.lng && (() => {
+                  const latNum = Number(form.lat);
+                  const lngNum = Number(form.lng);
+                  const validCoords = Number.isFinite(latNum) && Number.isFinite(lngNum);
+                  const embedUrl = validCoords
+                    ? `https://www.openstreetmap.org/export/embed.html?bbox=${lngNum - 0.0035}%2C${latNum - 0.0022}%2C${lngNum + 0.0035}%2C${latNum + 0.0022}&layer=mapnik&marker=${latNum}%2C${lngNum}`
+                    : '';
+                  return (
+                    <div className="stack-sm" style={{ marginTop: 10 }}>
+                      <div className="alert alert-success" style={{ padding: '9px 12px', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: 12.5 }}>
+                          <strong>Đã ghim vị trí bản đồ:</strong> {form.pinLabel || form.diaChi || 'Vị trí đã chọn'}
+                          {geoMeta?.fallbackUsed && geoMeta?.hasHouseNumber && (
+                            <span style={{ display: 'block', color: '#92400E', marginTop: 2 }}>
+                              Lưu ý: bản đồ chưa có số nhà chính xác, hãy đối chiếu khung bản đồ bên dưới (hoặc dán link Google Maps).
+                            </span>
+                          )}
+                        </span>
+                        <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                          <a
+                            href={`https://www.google.com/maps?q=${encodeURIComponent(`${form.lat},${form.lng}`)}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{ color: '#0B6B3B', fontSize: 12.5, fontWeight: 700, textDecoration: 'underline' }}
+                          >
+                            Xem bản đồ
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setGeoMeta(null);
+                              setForm(f => ({ ...f, lat: '', lng: '', pinLabel: '' }));
+                            }}
+                            style={{ color: 'var(--text-secondary)', fontSize: 12.5, fontWeight: 600 }}
+                          >
+                            Bỏ ghim
+                          </button>
+                        </div>
+                      </div>
+                      {embedUrl && (
+                        <iframe
+                          title="Xem trước vị trí hoạt động"
+                          src={embedUrl}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          style={{
+                            width: '100%',
+                            height: 190,
+                            border: '1px solid var(--border-strong)',
+                            borderRadius: 12,
+                            background: '#EEF3FA',
+                          }}
+                        />
+                      )}
+                    </div>
+                  );
+                })()}
+
                 <p className="helper-note" style={{ textAlign: 'left', marginTop: 8 }}>
-                  Bấm lấy GPS để tra địa chỉ qua OpenStreetMap, hoặc nhập/sửa địa chỉ bằng tay. Tọa độ GPS vẫn được dùng để kiểm tra bán kính.
+                  Khi nhập tay, hệ thống hiển thị nhiều kết quả phù hợp ở TP. Huế để bạn chọn đúng vị trí (không tự đoán bừa). Nếu hẻm/kiệt chưa có trên OpenStreetMap, hãy mở Google Maps, copy tọa độ hoặc link đầy đủ rồi bấm <strong>Dán link Google Maps / tọa độ</strong>.
                 </p>
               </div>
 
