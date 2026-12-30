@@ -5,7 +5,9 @@ import {
   extractHouseNumber,
   isShortMapUrl,
   normalizeAndRankCandidates,
+  normalizeGoogleResults,
   parseMapLocationInput,
+  pickGoogleReverseAddress,
 } from './geocoding.js';
 
 test('extractHouseNumber parses Vietnamese house numbers cleanly', () => {
@@ -89,4 +91,53 @@ test('normalizeAndRankCandidates keeps Hue ward (county) and TDP (city_district)
     },
   ], 'Bạch Đằng');
   assert.equal(ranked[0].displayName, 'Bạch Đằng, Tổ dân phố An Mỹ, Phường Phú Xuân, Thành phố Huế');
+});
+
+test('normalizeGoogleResults prioritizes Hue and ROOFTOP exact house matches', () => {
+  const ranked = normalizeGoogleResults([
+    {
+      formatted_address: '25 Lê Lợi, Hoàn Kiếm, Hà Nội, Việt Nam',
+      types: ['street_address'],
+      geometry: { location: { lat: 21.0285, lng: 105.8542 }, location_type: 'ROOFTOP' },
+      address_components: [
+        { long_name: '25', types: ['street_number'] },
+        { long_name: 'Lê Lợi', types: ['route'] },
+      ],
+    },
+    {
+      formatted_address: '25 Lê Lợi, Vĩnh Ninh, Huế, Thành phố Huế, Việt Nam',
+      types: ['street_address'],
+      geometry: { location: { lat: 16.4665, lng: 107.5891 }, location_type: 'ROOFTOP' },
+      address_components: [
+        { long_name: '25', types: ['street_number'] },
+        { long_name: 'Lê Lợi', types: ['route'] },
+        { long_name: 'Vĩnh Ninh', types: ['neighborhood'] },
+      ],
+    },
+    {
+      formatted_address: 'Lê Lợi, Phú Hội, Huế, Thành phố Huế, Việt Nam',
+      types: ['route'],
+      geometry: { location: { lat: 16.4650, lng: 107.5920 }, location_type: 'GEOMETRIC_CENTER' },
+      address_components: [
+        { long_name: 'Lê Lợi', types: ['route'] },
+        { long_name: 'Phú Hội', types: ['sublocality_level_1'] },
+      ],
+    },
+  ], '25 Lê Lợi, Huế');
+
+  assert.equal(ranked[0].source, 'google');
+  assert.equal(ranked[0].exactHouseNumber, true);
+  assert.equal(ranked[0].inHue, true);
+  assert.equal(ranked[0].displayName, '25 Lê Lợi, Vĩnh Ninh, Huế, Thành phố Huế');
+  assert.equal(ranked[1].exactHouseNumber, false);
+  assert.equal(ranked[2].inHue, false);
+});
+
+test('pickGoogleReverseAddress skips plus_code and prefers street_address', () => {
+  const picked = pickGoogleReverseAddress([
+    { types: ['plus_code'], formatted_address: 'FHFQ+X8 Huế, Việt Nam' },
+    { types: ['route'], formatted_address: 'Bạch Đằng, Phú Xuân, Thành phố Huế, Việt Nam' },
+    { types: ['street_address'], formatted_address: '12 Bạch Đằng, Phú Xuân, Thành phố Huế, Việt Nam' },
+  ]);
+  assert.equal(picked, '12 Bạch Đằng, Phú Xuân, Thành phố Huế');
 });

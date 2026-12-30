@@ -515,9 +515,11 @@ export default function createAdminRouter({
       );
     }
     let displayName = '';
+    let source = 'coords';
     try {
       const found = await reverseGeocode(coords.lat, coords.lng);
       displayName = found?.displayName || '';
+      if (found?.source) source = found.source;
     } catch {
       displayName = '';
     }
@@ -525,6 +527,7 @@ export default function createAdminRouter({
       lat: coords.lat,
       lng: coords.lng,
       displayName: displayName || `${coords.lat.toFixed(6)}, ${coords.lng.toFixed(6)}`,
+      source,
     });
   });
 

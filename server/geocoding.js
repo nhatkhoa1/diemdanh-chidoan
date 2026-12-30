@@ -1,4 +1,5 @@
 const HUE_VIEWBOX = '107.48,16.55,107.70,16.39';
+const GOOGLE_HUE_BOUNDS = '16.39,107.48|16.55,107.70';
 const HUE_BOUNDS = {
   minLat: 16.0,
   maxLat: 16.75,
@@ -162,8 +163,8 @@ export function normalizeAndRankCandidates(rawItems, rawAddress) {
     const inHueArea = isInHue(lat, lng);
 
     let score = 0;
-    if (centralHue) score += 50;
-    else if (inHueArea) score += 25;
+    if (centralHue) score += 100;
+    else if (inHueArea) score += 60;
     if (exactHouseNumber) score += 40;
     if (!mentionsOtherWard && displayNorm.includes('phu xuan')) score += 20;
     if (addr.road && normQuery.includes(stripAccents(addr.road))) score += 15;
@@ -180,11 +181,169 @@ export function normalizeAndRankCandidates(rawItems, rawAddress) {
       exactHouseNumber,
       inHue: inHueArea,
       type: item.type || item.category || '',
+      source: 'osm',
     });
   }
 
   scored.sort((a, b) => b.score - a.score);
   return scored.slice(0, 6).map(({ score: _score, ...rest }) => rest);
+}
+
+export function isGoogleGeocodingEnabled() {
+  return Boolean(String(process.env.GOOGLE_MAPS_API_KEY || '').trim());
+}
+
+function getGoogleComponent(components, types) {
+  if (!Array.isArray(components)) return '';
+  for (const type of types) {
+    const found = components.find(c => Array.isArray(c.types) && c.types.includes(type));
+    if (found?.long_name) return String(found.long_name).trim();
+  }
+  return '';
+}
+
+function cleanFormattedAddress(address) {
+  return String(address || '')
+    .trim()
+    .replace(/,\s*(?:Việt Nam|Vietnam)\s*$/i, '')
+    .trim();
+}
+
+export function normalizeGoogleResults(rawResults, rawAddress) {
+  const houseNumber = extractHouseNumber(rawAddress);
+  const normQuery = stripAccents(rawAddress);
+  const mentionsOtherWard = /\b(thuan hoa|vy da|an cuu|phu hoi|phu nhuan|xuan phu|thuy xuan|thuy bieu|huong so|phuong duc)\b/.test(normQuery);
+
+  const seen = new Set();
+  const scored = [];
+
+  for (const item of rawResults || []) {
+    const lat = Number(item.geometry?.location?.lat);
+    const lng = Number(item.geometry?.location?.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+
+    const coordKey = `${lat.toFixed(5)},${lng.toFixed(5)}`;
+    if (seen.has(coordKey)) continue;
+    seen.add(coordKey);
+
+    const comps = item.address_components || [];
+    const streetNumber = getGoogleComponent(comps, ['street_number']);
+    const route = getGoogleComponent(comps, ['route']);
+    const area = getGoogleComponent(comps, [
+      'neighborhood',
+      'sublocality_level_1',
+      'sublocality',
+      'administrative_area_level_3',
+      'administrative_area_level_2',
+    ]);
+    const formatted = cleanFormattedAddress(item.formatted_address);
+    const displayNorm = stripAccents(formatted);
+    const locationType = String(item.geometry?.location_type || '');
+    const candidateHouse = streetNumber.toLowerCase();
+    const exactHouseNumber = Boolean(
+      houseNumber &&
+      (
+        (candidateHouse && (candidateHouse === houseNumber || candidateHouse.startsWith(`${houseNumber}/`))) ||
+        (locationType === 'ROOFTOP' && displayNorm.includes(stripAccents(houseNumber)))
+      ),
+    );
+    const centralHue = isInCentralHue(lat, lng);
+    const inHueArea = isInHue(lat, lng);
+
+    const primary = [streetNumber, route].filter(Boolean).join(' ')
+      || formatted.split(',')[0]?.trim()
+      || '';
+    const title = primary && area && !stripAccents(primary).includes(stripAccents(area))
+      ? `${primary} — ${area}`
+      : primary || area || formatted;
+
+    let score = 0;
+    if (centralHue) score += 100;
+    else if (inHueArea) score += 60;
+    if (exactHouseNumber) score += 40;
+    if (locationType === 'ROOFTOP') score += 12;
+    else if (locationType === 'RANGE_INTERPOLATED') score += 6;
+    if (!mentionsOtherWard && displayNorm.includes('phu xuan')) score += 20;
+    if (route && normQuery.includes(stripAccents(route))) score += 15;
+    if (item.types?.includes('street_address') || item.types?.includes('premise')) score += 6;
+
+    scored.push({
+      score,
+      lat,
+      lng,
+      title,
+      displayName: formatted,
+      rawDisplayName: String(item.formatted_address || '').slice(0, 500),
+      exactHouseNumber,
+      inHue: inHueArea,
+      type: (item.types && item.types[0]) || '',
+      locationType,
+      source: 'google',
+    });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, 6).map(({ score: _score, ...rest }) => rest);
+}
+
+export function pickGoogleReverseAddress(rawResults) {
+  if (!Array.isArray(rawResults) || rawResults.length === 0) return null;
+  const preferredTypes = [
+    'street_address',
+    'premise',
+    'subpremise',
+    'establishment',
+    'point_of_interest',
+    'route',
+    'neighborhood',
+    'sublocality',
+  ];
+  const nonPlus = rawResults.filter(item => {
+    const types = Array.isArray(item.types) ? item.types : [];
+    const addr = String(item.formatted_address || '');
+    return !types.includes('plus_code') && !/^[A-Z0-9]{4}\+[A-Z0-9]{2,}/.test(addr);
+  });
+  const pool = nonPlus.length > 0 ? nonPlus : rawResults;
+  for (const type of preferredTypes) {
+    const hit = pool.find(item => Array.isArray(item.types) && item.types.includes(type) && item.formatted_address);
+    if (hit) {
+      return cleanFormattedAddress(hit.formatted_address).slice(0, 500);
+    }
+  }
+  const first = pool.find(item => item.formatted_address);
+  return first ? cleanFormattedAddress(first.formatted_address).slice(0, 500) : null;
+}
+
+async function fetchGoogleGeocode(params) {
+  const apiKey = String(process.env.GOOGLE_MAPS_API_KEY || '').trim();
+  if (!apiKey) return { ok: false, status: 'NO_KEY' };
+  const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
+  url.search = new URLSearchParams({
+    ...params,
+    language: 'vi',
+    key: apiKey,
+  }).toString();
+  try {
+    const r = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (!r.ok) {
+      console.warn(`Google Geocoding HTTP ${r.status}`);
+      return { ok: false, status: `HTTP_${r.status}` };
+    }
+    const data = await r.json().catch(() => null);
+    if (!data || !data.status) return { ok: false, status: 'INVALID_RESPONSE' };
+    if (data.status === 'OK') {
+      return { ok: true, status: 'OK', results: Array.isArray(data.results) ? data.results : [] };
+    }
+    if (data.status === 'ZERO_RESULTS') {
+      return { ok: true, status: 'ZERO_RESULTS', results: [] };
+    }
+    const safeMsg = String(data.error_message || '').replaceAll(apiKey, '[REDACTED]').slice(0, 200);
+    console.warn(`Google Geocoding status=${data.status}${safeMsg ? `: ${safeMsg}` : ''}`);
+    return { ok: false, status: data.status };
+  } catch (err) {
+    console.warn('Google Geocoding network error:', err?.name || 'Error');
+    return { ok: false, status: 'NETWORK_ERROR' };
+  }
 }
 
 async function fetchNominatimSearch(q) {
@@ -213,7 +372,53 @@ export async function searchAddressCandidates(rawAddress) {
   const hasHouseNumber = Boolean(extractHouseNumber(query));
   const queries = buildGeocodeQueries(query);
   if (queries.length === 0) {
-    return { query, hasHouseNumber, fallbackUsed: false, results: [] };
+    return { query, hasHouseNumber, fallbackUsed: false, source: 'osm', results: [] };
+  }
+
+  let providerNote = '';
+
+  if (isGoogleGeocodingEnabled()) {
+    const primaryQuery = queries[0].q;
+    const googleRes = await fetchGoogleGeocode({
+      address: primaryQuery,
+      region: 'vn',
+      components: 'country:VN',
+      bounds: GOOGLE_HUE_BOUNDS,
+    });
+    if (googleRes.ok && googleRes.results.length > 0) {
+      const results = normalizeGoogleResults(googleRes.results, query);
+      if (results.length > 0) {
+        return {
+          query,
+          hasHouseNumber,
+          fallbackUsed: hasHouseNumber && !results.some(r => r.exactHouseNumber),
+          source: 'google',
+          results,
+        };
+      }
+    } else if (googleRes.ok && googleRes.status === 'ZERO_RESULTS' && queries[1]) {
+      const retryRes = await fetchGoogleGeocode({
+        address: queries[1].q,
+        region: 'vn',
+        components: 'country:VN',
+        bounds: GOOGLE_HUE_BOUNDS,
+      });
+      if (retryRes.ok && retryRes.results.length > 0) {
+        const results = normalizeGoogleResults(retryRes.results, query);
+        if (results.length > 0) {
+          return {
+            query,
+            hasHouseNumber,
+            fallbackUsed: true,
+            source: 'google',
+            results,
+          };
+        }
+      }
+      providerNote = 'Google Maps chưa có kết quả khớp, đã tìm dự phòng bằng OpenStreetMap.';
+    } else if (!googleRes.ok) {
+      providerNote = 'Google Geocoding API chưa sẵn sàng (kiểm tra API key / Billing / hạn mức) — tạm dùng OpenStreetMap.';
+    }
   }
 
   const collected = [];
@@ -237,6 +442,8 @@ export async function searchAddressCandidates(rawAddress) {
     query,
     hasHouseNumber,
     fallbackUsed: fallbackUsed || (hasHouseNumber && results.length > 0 && !results.some(r => r.exactHouseNumber)),
+    source: 'osm',
+    ...(providerNote ? { providerNote } : {}),
     results,
   };
 }
@@ -293,6 +500,14 @@ export function parseMapLocationInput(rawInput) {
 }
 
 export async function reverseGeocode(lat, lng) {
+  if (isGoogleGeocodingEnabled()) {
+    const googleRes = await fetchGoogleGeocode({ latlng: `${lat},${lng}` });
+    if (googleRes.ok && googleRes.results.length > 0) {
+      const displayName = pickGoogleReverseAddress(googleRes.results);
+      if (displayName) return { displayName, source: 'google' };
+    }
+  }
+
   const url = new URL('https://nominatim.openstreetmap.org/reverse');
   url.search = new URLSearchParams({
     format: 'jsonv2',
@@ -319,5 +534,5 @@ export async function reverseGeocode(lat, lng) {
     address.city || address.town || address.village,
     address.state,
   ].filter(Boolean))].join(', ') || result.display_name;
-  return displayName ? { displayName: String(displayName).slice(0, 500) } : null;
+  return displayName ? { displayName: String(displayName).slice(0, 500), source: 'osm' } : null;
 }

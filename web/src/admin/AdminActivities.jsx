@@ -329,6 +329,8 @@ export default function AdminActivities({
       setGeoMeta({
         hasHouseNumber: Boolean(data.hasHouseNumber),
         fallbackUsed: Boolean(data.fallbackUsed),
+        source: data.source || 'osm',
+        providerNote: data.providerNote || '',
         count: results.length,
       });
       if (results.length === 1 && results[0].inHue && (!data.hasHouseNumber || results[0].exactHouseNumber)) {
@@ -359,7 +361,13 @@ export default function AdminActivities({
         pinLabel: found.displayName,
       }));
       setGeoCandidates([]);
-      setGeoMeta(null);
+      setGeoMeta({
+        hasHouseNumber: false,
+        fallbackUsed: false,
+        source: found.source || 'coords',
+        providerNote: '',
+        count: 1,
+      });
       setMapInputVal('');
       setMapInputOpen(false);
     } catch (e) {
@@ -1311,11 +1319,19 @@ export default function AdminActivities({
 
                 {geoCandidates.length > 0 && (
                   <div className="stack-sm" style={{ marginTop: 10 }}>
+                    {geoMeta?.providerNote && (
+                      <div className="alert alert-warning" style={{ padding: '8px 12px', fontSize: 12.5 }}>
+                        <IconAlert size={16} />
+                        <span>{geoMeta.providerNote}</span>
+                      </div>
+                    )}
                     <div className="alert alert-info" style={{ padding: '8px 12px', fontSize: 12.5 }}>
                       <IconAlert size={16} />
                       <span>
-                        Tìm thấy <strong>{geoCandidates.length}</strong> vị trí — hãy chọn đúng địa điểm tổ chức:
-                        {geoMeta?.fallbackUsed && ' (Bản đồ chưa có số nhà chính xác, vui lòng kiểm tra kỹ hoặc dán link Google Maps.)'}
+                        Tìm thấy <strong>{geoCandidates.length}</strong> vị trí
+                        {geoMeta?.source === 'google' ? ' (Google Maps)' : ' (OpenStreetMap)'}
+                        {' '}— hãy chọn đúng địa điểm tổ chức:
+                        {geoMeta?.fallbackUsed && ' (Chưa khớp số nhà chính xác, vui lòng kiểm tra kỹ hoặc dán link Google Maps.)'}
                       </span>
                     </div>
                     {geoCandidates.map((c, idx) => (
@@ -1379,6 +1395,17 @@ export default function AdminActivities({
                       <div className="alert alert-success" style={{ padding: '9px 12px', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
                         <span style={{ fontSize: 12.5 }}>
                           <strong>Đã ghim vị trí bản đồ:</strong> {form.pinLabel || form.diaChi || 'Vị trí đã chọn'}
+                          {geoMeta?.source === 'google' && (
+                            <span className="badge badge-success" style={{ marginLeft: 6 }}>Google Maps</span>
+                          )}
+                          {geoMeta?.source === 'osm' && (
+                            <span className="badge badge-muted" style={{ marginLeft: 6 }}>OpenStreetMap</span>
+                          )}
+                          {geoMeta?.providerNote && (
+                            <span style={{ display: 'block', color: '#92400E', marginTop: 2 }}>
+                              {geoMeta.providerNote}
+                            </span>
+                          )}
                           {geoMeta?.fallbackUsed && geoMeta?.hasHouseNumber && (
                             <span style={{ display: 'block', color: '#92400E', marginTop: 2 }}>
                               Lưu ý: bản đồ chưa có số nhà chính xác, hãy đối chiếu khung bản đồ bên dưới (hoặc dán link Google Maps).
