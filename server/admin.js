@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import * as XLSX from 'xlsx';
 import { computeLeaderboard, POINTS_BY_TYPE } from './ranking.js';
+import { buildLeaderboardWorkbook } from './excelExport.js';
 import {
   extractGoogleMapsPlaceLabel,
   isShortMapUrl,
@@ -1299,71 +1300,7 @@ export default function createAdminRouter({
     const boards = await Promise.all(
       boardTypes.map(type => computeLeaderboard(db, type, fmt, ms, null, range.period, req.khoi)),
     );
-    const wb = XLSX.utils.book_new();
-    const typeLabels = {
-      chung: 'Hoạt động chung',
-      rieng: 'Hoạt động riêng',
-      dac_thu: 'Hoạt động đặc thù',
-    };
-    const summaryRows = [];
-    const detailRows = [];
-
-    for (const board of boards) {
-      for (const row of board.rows) {
-        const assignedActivities = board.activities.filter(
-          activity => row.cells[activity.id]?.status !== 'khong_yc',
-        );
-        summaryRows.push({
-          'Bảng điểm': typeLabels[board.loai],
-          'Hạng': row.hang,
-          'Chi đoàn': row.ten,
-          'Hoạt động được giao': assignedActivities.length,
-          'Có mặt': row.soCoMat,
-          'Vắng': row.soVang,
-          'Chờ duyệt': row.soChoDuyet,
-          'Đi bù': row.soDaBu,
-          'Tổng điểm': row.tongDiem,
-          'Cảnh cáo': row.canhCao ? `Vắng ${row.vangLienTiep} hoạt động chung liên tiếp` : '',
-        });
-        for (const activity of assignedActivities) {
-          const cell = row.cells[activity.id];
-          detailRows.push({
-            'Bảng điểm': typeLabels[board.loai],
-            'Hạng': row.hang,
-            'Chi đoàn': row.ten,
-            'Hoạt động': activity.ten,
-            'Thời gian mở': activity.gioMo,
-            'Kết quả': cell.excelText ?? cell.label,
-            'Điểm': cell.diem,
-          });
-        }
-      }
-    }
-
-    const summarySheet = XLSX.utils.aoa_to_sheet([
-      [`Kỳ thống kê: ${range.label}`],
-      [`Bảng xếp hạng: ${selectedType === 'all' ? 'Cả ba bảng' : typeLabels[selectedType]}`],
-      [],
-    ]);
-    XLSX.utils.sheet_add_json(
-      summarySheet,
-      summaryRows.length ? summaryRows : [{ 'Thông báo': 'Chưa có dữ liệu' }],
-      { origin: 'A4' },
-    );
-    summarySheet['!cols'] = [
-      { wch: 22 }, { wch: 7 }, { wch: 28 }, { wch: 20 }, { wch: 10 },
-      { wch: 10 }, { wch: 12 }, { wch: 10 }, { wch: 13 }, { wch: 38 },
-    ];
-    XLSX.utils.book_append_sheet(wb, summarySheet, 'Tổng hợp');
-
-    const detailSheet = XLSX.utils.json_to_sheet(
-      detailRows.length ? detailRows : [{ 'Thông báo': 'Không có hoạt động được giao trong kỳ' }],
-    );
-    detailSheet['!cols'] = [
-      { wch: 22 }, { wch: 7 }, { wch: 28 }, { wch: 42 },
-      { wch: 22 }, { wch: 30 }, { wch: 10 },
-    ];
-    XLSX.utils.book_append_sheet(wb, detailSheet, 'Chi tiết hoạt động');
+    const wb = buildLeaderboardWorkbook(boards, range.label);
 
     const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
     const dateStr = vnDateString();

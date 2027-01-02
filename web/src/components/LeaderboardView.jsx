@@ -549,7 +549,7 @@ export default function LeaderboardView({
               </label>
 
               <div className="alert alert-info" style={{ margin: 0 }}>
-                Báo cáo gồm trang tổng hợp theo chi đoàn và trang chi tiết từng hoạt động. Kỳ được tính theo ngày mở hoạt động.
+                File Excel gồm các cột: Hạng, Chi đoàn, từng hoạt động (HĐ 1…n) và Tổng điểm. Nếu chọn cả ba bảng, mỗi bảng là một trang tính riêng. Kỳ được tính theo ngày mở hoạt động.
               </div>
 
               {exportErr && (
